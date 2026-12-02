@@ -24,6 +24,21 @@ allowed hosts, and HTTPS before deploying to the VM.
 CI runs on pull requests and pushes to `main`. It builds and starts the Compose
 stack, checks the website and database-backed API, and tears down the CI stack.
 
+## Updating build dependencies
+
+The backend image installs the exact Linux runtime versions in
+`backend/requirements.txt`. To refresh these from the direct dependencies, run
+the following from the repository root with uv installed.
+
+```sh
+uv pip compile backend/requirements.in --python-version 3.12 --python-platform linux --upgrade -o backend/requirements.txt
+```
+
+For Docker image updates, use the official tag's multi-platform index digest so
+both Apple Silicon and Linux AMD64 can build it. For checkout updates, verify the
+release commit in `actions/checkout`. Review the pin changes together with the
+Compose smoke test results before merging.
+
 ## First product milestone
 
 Add YouTube URL submission, a durable job record, a tracking link, status

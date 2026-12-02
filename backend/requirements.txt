@@ -1,3 +1,9 @@
-Django~=5.2.0
-gunicorn~=23.0
-psycopg[binary]~=3.2.0
+# Runtime pins for Python 3.12 on Linux
+asgiref==3.13.0
+Django==5.2.20
+gunicorn==23.0.0
+packaging==26.4
+psycopg[binary]==3.2.13
+psycopg-binary==3.2.13
+sqlparse==0.6.1
+typing-extensions==4.16.0
