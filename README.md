@@ -19,6 +19,28 @@ Stop the stack with `docker compose down`. The named volume keeps PostgreSQL dat
 The Compose defaults are for local development and CI. Configure credentials,
 allowed hosts, and HTTPS before deploying to the VM.
 
+## Backend captioning
+
+Once acquired media is available, the job worker can call the synchronous
+captioning stage with local filesystem paths:
+
+```python
+from captioning import caption_file
+
+# Use the ID assigned at submission so the download matches the tracked job.
+captions_path = caption_file(media_path, job_dir / f"{job_id}.vtt")
+```
+
+Both arguments are `pathlib.Path` objects. The backend image includes FFmpeg
+and the captioning package. Compose passes `LUMEN_API_KEY` from the local
+environment or ignored `.env` file to the backend at runtime. The named
+`job-media` volume stores media under `/data/jobs/<job_id>/`. Successful
+chunks are cached beside the output for retries. The function returns the
+finished VTT path after the file is written and raises on failure.
+
+To check the captioning pipeline inside a running container with a fixed Lumen
+response, run `docker compose exec -T backend python - < backend/tests/container_smoke.py`.
+
 ## GitHub Actions
 
 CI runs on pull requests and pushes to `main`. It builds and starts the Compose

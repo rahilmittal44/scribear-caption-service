@@ -17,10 +17,14 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      - name: Test captioning logic
+        run: PYTHONPATH=backend python3 -m unittest discover -s backend/tests
       - name: Validate Compose
         run: docker compose config --quiet
       - name: Build and start services
         run: docker compose up --build --detach --wait --wait-timeout 90
+      - name: Exercise captioning inside the backend container
+        run: docker compose exec -T backend python - < backend/tests/container_smoke.py
       - name: Check website and API
         run: |
           curl --fail --silent --show-error http://127.0.0.1:8080/ | grep -F '<title>ScribeAR</title>'
