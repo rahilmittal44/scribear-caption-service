@@ -14,7 +14,10 @@ services:
 
   backend:
     build: ./backend
+    volumes:
+      - job-media:/data
     environment:
+      LUMEN_API_KEY: ${LUMEN_API_KEY:-}
       DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-scribear-local-development-only}
       DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1,backend
       POSTGRES_HOST: db
@@ -45,4 +48,5 @@ services:
       retries: 10
 
 volumes:
+  job-media:
   postgres-data:
