@@ -8,8 +8,10 @@ RUN apt-get update \
     && install -d -o 65534 -g 65534 /data/jobs
 COPY requirements.txt .
 RUN pip install --no-cache-dir --only-binary=:all: --no-deps -r requirements.txt && pip check
+COPY manage.py ./manage.py
 COPY scribear ./scribear
+COPY api ./api
 COPY captioning ./captioning
 USER 65534:65534
 EXPOSE 8000
-CMD ["gunicorn", "--bind", "0.0.0.0:8000", "scribear.wsgi:application"]
+CMD ["sh", "-c", "python manage.py migrate --noinput && exec gunicorn --bind 0.0.0.0:8000 scribear.wsgi:application"]
