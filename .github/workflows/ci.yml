@@ -32,6 +32,10 @@ jobs:
         run: docker compose exec -T backend python manage.py test api
       - name: Exercise captioning inside the backend container
         run: docker compose exec -T backend python - < backend/tests/container_smoke.py
+      - name: Exercise caption jobs through Redis
+        run: |
+          docker compose stop caption-worker
+          docker compose exec -T backend python - < backend/tests/caption_worker_smoke.py
       - name: Check website and API
         run: |
           curl --fail --silent --show-error http://127.0.0.1:8080/ | grep -F '<title>ScribeAR</title>'

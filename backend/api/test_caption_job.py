@@ -9,6 +9,7 @@ from django.test import TestCase
 from django.urls import reverse
 
 from .auth import sign_tracking_token
+from .caption_jobs import process_caption_job
 from .models import Job
 
 
@@ -28,7 +29,7 @@ class CaptionJobTests(TestCase):
         self.output = job_dir / f"{self.job.id}.vtt"
         self.job.media_location = self.media.relative_to(self.data_dir).as_posix()
         self.job.save(update_fields=["media_location"])
-        self.caption = self.enterContext(patch("api.management.commands.caption_job.caption_file"))
+        self.caption = self.enterContext(patch("api.caption_jobs.caption_file"))
 
     def run_command(self):
         call_command("caption_job", str(self.job.id), stdout=StringIO())
@@ -41,6 +42,7 @@ class CaptionJobTests(TestCase):
             self.job.refresh_from_db()
             self.assertEqual(self.job.state, Job.State.CAPTIONING)
             self.assertIsNone(self.job.caption_location)
+            self.assertIsNone(process_caption_job(self.job.id, from_queue=True))
             output.write_text(vtt)
             return output
 

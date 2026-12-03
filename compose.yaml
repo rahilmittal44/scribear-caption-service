@@ -1,3 +1,16 @@
+x-django: &django
+  build: ./backend
+  volumes:
+    - job-media:/data
+  environment:
+    LUMEN_API_KEY: ${LUMEN_API_KEY:-}
+    DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-scribear-local-development-only}
+    DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1,backend
+    POSTGRES_HOST: db
+    POSTGRES_DB: scribear
+    POSTGRES_USER: scribear
+    POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-scribear-local-development-only}
+
 services:
   web:
     build: ./web
@@ -13,17 +26,7 @@ services:
         condition: service_healthy
 
   backend:
-    build: ./backend
-    volumes:
-      - job-media:/data
-    environment:
-      LUMEN_API_KEY: ${LUMEN_API_KEY:-}
-      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-scribear-local-development-only}
-      DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1,backend
-      POSTGRES_HOST: db
-      POSTGRES_DB: scribear
-      POSTGRES_USER: scribear
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-scribear-local-development-only}
+    <<: *django
     depends_on:
       db:
         condition: service_healthy
@@ -31,6 +34,26 @@ services:
       test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/api/health/', timeout=3).close()"]
       interval: 5s
       timeout: 5s
+      retries: 10
+
+  caption-worker:
+    <<: *django
+    command: ["python", "manage.py", "run_caption_worker"]
+    depends_on:
+      backend:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  redis:
+    image: redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
       retries: 10
 
   db:
@@ -50,3 +73,4 @@ services:
 volumes:
   job-media:
   postgres-data:
+  redis-data:
