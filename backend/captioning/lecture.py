@@ -136,7 +136,7 @@ def atomic_save(path, text):
         dir=path.parent, delete=False, mode="w", encoding="utf-8"
     ) as f:
         f.write(text)
-    os.replace(f.name, path)
+    Path(f.name).replace(path)
 
 
 def caption_span(wav, start, end, cache, key):

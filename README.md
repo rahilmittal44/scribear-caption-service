@@ -117,15 +117,22 @@ CI runs on pull requests and pushes to `main`.
 | RQ + Redis smoke | Caption generation, concurrent duplicate delivery, crash recovery, retry exhaustion, and draining a 25-job backlog |
 | smoke | All three checks passed |
 
-If branch protection is available for the repository, require the `smoke`
-status and one teammate's approval on `main`. This keeps the merge requirement
-stable when we add or reorganize individual CI jobs.
+A repository ruleset protects `main`:
+
+- Every change lands through a pull request, and the `smoke` check must pass.
+  Requiring one check keeps the rule stable when CI jobs are added or renamed.
+- Pull requests merge by squash only. Force pushes and deleting `main` are blocked.
+- GitHub Actions must be pinned to a full commit SHA.
+- CI scans the full git history for secrets with gitleaks.
 
 Install Ruff 0.11.13 and run `ruff format backend` and `ruff check backend`
-before pushing. CI fails if either would change or flag a file. The rules in
+before pushing. CI fails if either would change or flag a file. To run both
+automatically on every commit, install [pre-commit](https://pre-commit.com) and
+run `pre-commit install` once in your clone. The rules in
 `ruff.toml` check Python errors, unused names, import order, common bug
-patterns, timezone-aware datetime usage, unused lint suppressions, and syntax
-that can be modernized for Python 3.12. If Go is installed,
+patterns, timezone-aware datetime usage, unused lint suppressions, simpler
+control flow, `pathlib` over `os` file calls, and syntax that can be modernized
+for Python 3.12. If Go is installed,
 `go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7` checks the workflows
 locally.
 

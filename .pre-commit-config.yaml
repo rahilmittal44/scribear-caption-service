@@ -1,0 +1,8 @@
+# Runs the same Ruff checks as CI before each commit.
+# Keep the version in step with the Lint job in .github/workflows/ci.yml.
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: 9aeda5d1f4bbd212c557da1ea78eca9e8c829e19 # v0.11.13
+    hooks:
+      - id: ruff-format
+      - id: ruff-check

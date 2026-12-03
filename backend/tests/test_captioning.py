@@ -32,10 +32,12 @@ class CaptioningTests(unittest.TestCase):
             with wave.open(str(cache / "audio.wav"), "wb") as out:
                 out.setparams((1, 2, 16000, 0, "NONE", ""))
                 out.writeframes(bytes(32000))
-            with wave.open(str(cache / "audio.wav"), "rb") as audio:
-                with patch(
+            with (
+                wave.open(str(cache / "audio.wav"), "rb") as audio,
+                patch(
                     "captioning.lecture.timestamped_text", return_value="hello [T:99]"
-                ) as api:
-                    first = caption_span(audio, 0, 100, cache, "dummy")
-                    self.assertEqual(caption_span(audio, 0, 100, cache, "dummy"), first)
-                    api.assert_called_once()
+                ) as api,
+            ):
+                first = caption_span(audio, 0, 100, cache, "dummy")
+                self.assertEqual(caption_span(audio, 0, 100, cache, "dummy"), first)
+                api.assert_called_once()
