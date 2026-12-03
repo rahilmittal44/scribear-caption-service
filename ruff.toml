@@ -9,4 +9,9 @@ select = [
     "S102", "S105", "S108", "S110", "S112", "S113", "S202", "S301",
     "S307", "S311", "S324", "S501", "S502", "S506", "S602", "S604",
     "S605", "S608",
+    # Django model conventions.
+    "DJ",
 ]
+# NULL means "not set yet" on the job's optional text columns, and the
+# idempotency key's unique constraint depends on it.
+ignore = ["DJ001"]

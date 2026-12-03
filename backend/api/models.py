@@ -109,13 +109,6 @@ class Job(models.Model):
                 condition=models.Q(idempotency_key__isnull=False),
                 name="uniq_job_session_idempotency_key",
             ),
-            models.CheckConstraint(
-                condition=(
-                    models.Q(acquisition_attempts__gte=0)
-                    & models.Q(captioning_attempts__gte=0)
-                ),
-                name="chk_job_attempts_non_negative",
-            ),
         ]
         indexes = [
             models.Index(
