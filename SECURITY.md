@@ -1,14 +1,5 @@
 # Security
 
-## Reporting a problem
-
-Do not open a public issue or pull request for a security problem. Contact the
-repository maintainers privately on GitHub, or contact the course staff. Include
-the affected file or endpoint, the steps to reproduce it, and what an attacker
-could do with it.
-
-Only the `main` branch is maintained.
-
 ## Secrets
 
 - Keep `DJANGO_SECRET_KEY`, `POSTGRES_PASSWORD`, and `LUMEN_API_KEY` in an
