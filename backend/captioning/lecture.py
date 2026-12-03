@@ -110,7 +110,7 @@ def timestamped_text(audio, key):
                 or re.search(
                     "context length|context window|maximum context|too many tokens",
                     message,
-                    re.I,
+                    re.IGNORECASE,
                 )
             ):
                 raise OverflowError("Chunk exceeds Lumen's request capacity")
@@ -200,7 +200,8 @@ def caption_file(
     cache.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         decoded = Path(tmp) / "audio.wav"
-        result = subprocess.run(
+        # A fixed argument list with no shell; the caller checks the exit code.
+        result = subprocess.run(  # noqa: S603
             [
                 ffmpeg,
                 "-nostdin",
@@ -221,6 +222,7 @@ def caption_file(
             ],
             capture_output=True,
             text=True,
+            check=False,
         )
         if result.returncode:
             raise RuntimeError(result.stderr[-FFMPEG_ERROR_TAIL_CHARS:])

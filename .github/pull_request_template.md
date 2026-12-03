@@ -11,3 +11,12 @@ behavior changes and note any checks that are still pending.
 
 If this change adds a migration, environment variable, dependency, or
 operational step, describe what reviewers need to check.
+
+## Checklist
+
+- [ ] Job logic lives on the `Job` model or `JobQuerySet`, and request validation uses a Django form.
+- [ ] New numbers have named constants with units.
+- [ ] Every behavior change or bug fix has a test.
+- [ ] Model changes include a generated migration.
+- [ ] `pre-commit run --all-files` passes.
+- [ ] No secrets, provider details, or file paths in responses, logs, or fixtures.

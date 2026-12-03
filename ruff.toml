@@ -2,18 +2,44 @@ target-version = "py312"
 
 [lint]
 select = [
-    "E4", "E7", "E9", "F", "I", "B", "UP", "DTZ", "RUF100",
+    "E4", "E7", "E9", "F", "I", "B", "UP", "DTZ", "RUF",
     # Simpler control flow and pathlib instead of os.path.
-    "SIM", "PTH",
+    "SIM", "PTH", "RET", "PIE", "C4", "PERF", "FURB",
+    # Function size and complexity, magic numbers, and other pylint checks.
+    "C90", "PL",
+    # Naming, builtin shadowing, boolean flag arguments, and private access.
+    "N", "A", "FBT", "SLF",
     # Exception handling and assertions.
-    "B017", "BLE001", "TRY201",
-    # Unsafe calls, file handling, parsing, networking, and SQL.
-    "S102", "S105", "S108", "S110", "S112", "S113", "S202", "S301",
-    "S307", "S311", "S324", "S501", "S502", "S506", "S602", "S604",
-    "S605", "S608",
+    "BLE", "TRY201",
+    # Security checks (bandit): unsafe calls, files, parsing, networking, SQL.
+    "S",
+    # Logging calls, print, commented-out code, and blanket suppressions.
+    "G", "LOG", "T20", "ERA", "PGH", "ISC",
+    # Packages need __init__.py, and listed APIs are banned.
+    "INP", "TID251",
     # Django model conventions.
     "DJ",
 ]
-# NULL means "not set yet" on the job's optional text columns, and the
-# idempotency key's unique constraint depends on it.
-ignore = ["DJ001"]
+ignore = [
+    # NULL means "not set yet" on the job's optional text columns, and the
+    # idempotency key's unique constraint depends on it.
+    "DJ001",
+    # Django declares Meta options, form fields, and migrations as plain
+    # class attributes.
+    "RUF012",
+]
+
+[lint.per-file-ignores]
+# Test scripts use assert, print progress, and run as standalone files.
+"backend/tests/**" = ["S101", "T201", "INP001", "PLR0915"]
+"backend/api/tests/**" = ["S101"]
+
+[lint.mccabe]
+max-complexity = 10
+
+[lint.flake8-self]
+# Model._meta is Django's documented model API.
+extend-ignore-names = ["_meta"]
+
+[lint.flake8-tidy-imports.banned-api]
+"django.views.decorators.csrf.csrf_exempt".msg = "Every view needs CSRF protection. Only the session bootstrap endpoint is exempt."

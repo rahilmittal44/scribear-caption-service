@@ -34,12 +34,14 @@ jobs:
           fetch-depth: 0
       - name: Use example environment
         run: cp .env.example .env
-      - name: Check Python
+      - name: Run pre-commit hooks on every file
+        env:
+          # This run also checks pushes to main, which that hook would reject.
+          SKIP: no-commit-to-branch
         run: |
-          python3 -m venv "$RUNNER_TEMP/ruff-venv"
-          "$RUNNER_TEMP/ruff-venv/bin/pip" install ruff==0.11.13
-          "$RUNNER_TEMP/ruff-venv/bin/ruff" check backend
-          "$RUNNER_TEMP/ruff-venv/bin/ruff" format --check --diff backend
+          python3 -m venv "$RUNNER_TEMP/pre-commit-venv"
+          "$RUNNER_TEMP/pre-commit-venv/bin/pip" install pre-commit==4.7.0
+          "$RUNNER_TEMP/pre-commit-venv/bin/pre-commit" run --all-files --show-diff-on-failure
       - name: Check GitHub Actions workflows
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7
       - name: Scan git history for secrets
@@ -65,8 +67,10 @@ jobs:
         run: cp .env.example .env
       - name: Build and start website and backend
         run: docker compose up --build --detach --wait --wait-timeout 90 web
-      - name: Check for missing migrations
-        run: docker compose exec -T backend python manage.py makemigrations --check --dry-run
+      - name: Check Django configuration and migrations
+        run: |
+          docker compose exec -T backend python manage.py check --fail-level WARNING
+          docker compose exec -T backend python manage.py makemigrations --check --dry-run
       - name: Test Django jobs API with branch coverage
         run: |
           docker compose exec -T backend python -m venv --system-site-packages /tmp/coverage-venv
@@ -76,7 +80,7 @@ jobs:
             manage.py test api
           docker compose exec -T -e COVERAGE_FILE=/tmp/.coverage backend \
             /tmp/coverage-venv/bin/python -m coverage report --show-missing \
-            --omit '*/migrations/*,*/test*.py' > "$RUNNER_TEMP/api-coverage.txt"
+            --omit '*/migrations/*,*/tests/*' > "$RUNNER_TEMP/api-coverage.txt"
           cat "$RUNNER_TEMP/api-coverage.txt"
           {
             echo '## Django API branch coverage'
@@ -86,7 +90,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           docker compose exec -T -e COVERAGE_FILE=/tmp/.coverage backend \
             /tmp/coverage-venv/bin/python -m coverage report --format=total \
-            --omit '*/migrations/*,*/test*.py' --fail-under "$API_COVERAGE_MIN_PERCENT"
+            --omit '*/migrations/*,*/tests/*' --fail-under "$API_COVERAGE_MIN_PERCENT"
       - name: Check website and API
         run: |
           curl --fail --silent --show-error http://127.0.0.1:8080/ | grep -F '<title>ScribeAR</title>'
@@ -128,15 +132,15 @@ jobs:
       - name: Build backend and start dependencies
         run: docker compose up --build --detach --wait --wait-timeout 90 backend redis
       - name: Exercise captioning inside the backend container
-        run: docker compose exec -T backend python - < backend/tests/container_smoke.py
+        run: docker compose exec -T backend python - < backend/tests/smoke/container_smoke.py
       - name: Exercise caption jobs through Redis with branch coverage
         run: |
           coverage_dir="$RUNNER_TEMP/worker-coverage"
-          rcfile=backend/tests/worker.coveragerc
+          rcfile=backend/tests/smoke/worker.coveragerc
           # The worker runs as an unprivileged user and writes one file per process.
           mkdir -m 777 "$coverage_dir"
           docker compose run --build --rm --no-deps -T \
-            -v "$PWD/backend/tests:/smoke-tests:ro" -v "$coverage_dir:/coverage" \
+            -v "$PWD/backend/tests/smoke:/smoke-tests:ro" -v "$coverage_dir:/coverage" \
             -e PYTHONPATH=/app -e COVERAGE_FILE=/coverage/.coverage \
             -e COVERAGE_VERSION caption-worker sh -c '
               python -m venv --system-site-packages /tmp/coverage-venv
@@ -157,7 +161,7 @@ jobs:
           "$coverage" report --rcfile="$rcfile" --format=total --fail-under "$WORKER_COVERAGE_MIN_PERCENT"
       - name: Drain caption jobs after restarting Redis
         run: |
-          test_mount="$PWD/backend/tests:/smoke-tests:ro"
+          test_mount="$PWD/backend/tests/smoke:/smoke-tests:ro"
           restart_probe() {
             docker compose run --rm --no-deps -T -v "$test_mount" -e PYTHONPATH=/app \
               caption-worker python /smoke-tests/redis_restart_smoke.py "$@"
@@ -168,7 +172,7 @@ jobs:
           restart_probe drain "$fixture"
       - name: Recover a job after killing its worker container
         run: |
-          test_mount="$PWD/backend/tests:/smoke-tests:ro"
+          test_mount="$PWD/backend/tests/smoke:/smoke-tests:ro"
           probe() {
             docker compose run --rm --no-deps -T -v "$test_mount" -e PYTHONPATH=/app \
               caption-worker python /smoke-tests/caption_worker_recovery.py "$@"

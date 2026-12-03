@@ -5,6 +5,7 @@ import os
 import signal
 import tempfile
 import wave
+from http import HTTPStatus
 from multiprocessing import get_context
 from pathlib import Path
 from unittest.mock import patch
@@ -26,11 +27,13 @@ WORKER_SHUTDOWN_TIMEOUT_SECONDS = 90
 BACKLOG_WORKERS = 2
 INITIAL_BACKLOG_JOBS = 20
 LATE_ARRIVAL_JOBS = 5
+# The first attempt plus the caption queue's single automatic retry.
+MAX_CAPTIONING_ATTEMPTS = 2
 
 
-def make_job(data_dir, Job):
-    job = Job.objects.create(
-        session_id="worker-smoke", state=Job.State.QUEUED_CAPTIONING
+def make_job(data_dir, job_model):
+    job = job_model.objects.create(
+        session_id="worker-smoke", state=job_model.State.QUEUED_CAPTIONING
     )
     audio = data_dir / job.relative_job_dir / "audio.wav"
     audio.parent.mkdir(parents=True)
@@ -142,12 +145,12 @@ def check_worker(data_dir):
 
         failed.refresh_from_db()
         assert failed.state == Job.State.FAILED
-        assert failed.captioning_attempts == 2
+        assert failed.captioning_attempts == MAX_CAPTIONING_ATTEMPTS
         assert failed.caption_location is None
         assert not (data_dir / failed.relative_caption_path).exists()
         client = Client(HTTP_AUTHORIZATION=f"Bearer {sign_tracking_token(failed.pk)}")
         detail = client.get(reverse("job-detail", args=[failed.pk]))
-        assert detail.status_code == 200
+        assert detail.status_code == HTTPStatus.OK
         assert detail.json() == {
             "job_id": str(failed.pk),
             "status": "failed",
@@ -158,7 +161,7 @@ def check_worker(data_dir):
             },
         }
         result = client.get(reverse("job-result", args=[failed.pk]))
-        assert result.status_code == 409
+        assert result.status_code == HTTPStatus.CONFLICT
         assert result.json()["error"]["code"] == "RESULT_NOT_AVAILABLE"
         print("RQ caption worker smoke test passed")
     finally:
