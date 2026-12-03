@@ -137,6 +137,12 @@ its regular caption worker stopped while running the smoke test, since the
 test starts its own workers. The test uses fixed transcription responses.
 Django creates and removes a separate database for its API suite.
 
+The Actions run summary includes branch coverage reports for the Django API
+suite and the captioning unit tests. Read the `Missing` column for missed lines
+and branch destinations, such as `84->87`. The reports establish a baseline
+without a minimum percentage. RQ worker smoke tests run separately, including
+tests that fork or kill a process.
+
 Add jobs API tests under `backend/api/`. The backend Docker image copies that
 package, and the GitHub Actions workflow discovers the tests with
 `manage.py test api`. If you add a separate suite that needs Docker, make its
