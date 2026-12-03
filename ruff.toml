@@ -33,6 +33,8 @@ ignore = [
 # Test scripts use assert, print progress, and run as standalone files.
 "backend/tests/**" = ["S101", "T201", "INP001", "PLR0915"]
 "backend/api/tests/**" = ["S101"]
+# CI helper scripts are standalone command-line tools.
+".github/scripts/**" = ["T201", "INP001"]
 
 [lint.mccabe]
 max-complexity = 10
