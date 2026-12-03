@@ -71,7 +71,8 @@ def check_worker(data_dir):
 if __name__ == "__main__":
     os.environ.setdefault("DJANGO_SETTINGS_MODULE", "scribear.settings")
     django.setup()
-    with tempfile.TemporaryDirectory(dir=settings.SCRIBEAR_DATA_DIR) as temp:
+    jobs_root = Path(settings.SCRIBEAR_DATA_DIR) / "jobs"
+    with tempfile.TemporaryDirectory(dir=jobs_root) as temp:
         data_dir = Path(temp)
         with override_settings(SCRIBEAR_DATA_DIR=data_dir):
             check_worker(data_dir)
