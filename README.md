@@ -22,13 +22,22 @@ allowed hosts, and HTTPS before deploying to the VM.
 ## Submitting jobs
 
 Send a JSON `POST /api/session/` with an empty object before submitting the
-first job. Wait for the `204` response and retain its signed session cookie.
-Requests to `POST /api/jobs/` without a valid session return `SESSION_REQUIRED`.
+first job. Wait for the `204` response. The browser retains Django's signed
+session cookie and receives a `csrftoken` cookie. Send that CSRF value in the
+`X-CSRFToken` header on `POST /api/jobs/`. A missing or invalid CSRF token
+returns `403 CSRF_FAILED`. A request that passes CSRF validation but has no
+valid session returns `SESSION_REQUIRED`.
 
 Send each new job with a fresh `Idempotency-Key`. If the response is lost,
-retry with the same session cookie, key and video to get the existing job ID.
+retry with the same session cookie, key and video to get the existing job ID
+and shareable tracking URL. To look up a shared job, pass the signed token
+from the URL fragment as an `Authorization: Bearer <token>` header.
 Reusing a key for a different video returns `409 Conflict`. A deliberate
 resubmission uses a fresh key even when the video is the same.
+
+Each browser session can have up to five unfinished jobs by default.
+At the cap, a new submission returns `429 TOO_MANY_UNFINISHED_JOBS`.
+Finishing a job frees a slot, and a retry can still retrieve an existing job.
 
 ## Backend captioning
 
@@ -57,6 +66,10 @@ response, run `docker compose exec -T backend python - < backend/tests/container
 CI runs on pull requests and pushes to `main`. It builds and starts the Compose
 stack, runs the Django jobs API tests against PostgreSQL, checks the website
 and API, and tears down the CI stack.
+
+CI also runs `ruff check backend`. To run it locally, install Ruff 0.11.13
+in your development environment. Lint rules live in `ruff.toml` and server
+settings live in `backend/scribear/settings.py`.
 
 To run the Django jobs API tests locally with the same database engine as CI,
 run these commands from the repo root:

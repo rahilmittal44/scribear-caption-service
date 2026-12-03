@@ -1,66 +1,26 @@
-import hashlib
 import hmac
-import secrets
 import uuid
 
-from django.conf import settings
-from django.core import signing
+from django.core.signing import BadSignature, Signer
 
 from .models import Job
 
-SESSION_SIGNING_SALT = "scribear.session"
-TRACKING_TOKEN_BYTES = 32
+JOB_SESSION_ID = "job_session_id"
+TRACKING_TOKEN_SALT = "scribear.tracking-token.v1"
 
 
 def get_session_id(request) -> str | None:
-    """Read and verify the signed anonymous session cookie, if present."""
-    raw_cookie = request.COOKIES.get(settings.SCRIBEAR_SESSION_COOKIE_NAME)
-    if not raw_cookie:
-        return None
-    try:
-        value = signing.loads(
-            raw_cookie,
-            salt=SESSION_SIGNING_SALT,
-            max_age=settings.SCRIBEAR_SESSION_COOKIE_MAX_AGE,
-        )
-    except (signing.BadSignature, signing.SignatureExpired):
-        return None
-    if not isinstance(value, str) or not value:
-        return None
-    return value
+    return request.session.get(JOB_SESSION_ID)
 
 
-def get_or_create_session_id(request) -> tuple[str, bool]:
-    """Return the existing session ID or generate a new one."""
-    existing = get_session_id(request)
-    if existing:
-        return existing, False
-    return uuid.uuid4().hex, True
+def ensure_job_session(request) -> None:
+    if get_session_id(request) is None:
+        request.session[JOB_SESSION_ID] = uuid.uuid4().hex
 
 
-def attach_session_cookie(response, session_id: str) -> None:
-    """Sign and attach the anonymous session cookie to an HTTP response."""
-    signed_value = signing.dumps(session_id, salt=SESSION_SIGNING_SALT)
-    response.set_cookie(
-        settings.SCRIBEAR_SESSION_COOKIE_NAME,
-        signed_value,
-        max_age=settings.SCRIBEAR_SESSION_COOKIE_MAX_AGE,
-        httponly=True,
-        samesite="Lax",
-        secure=settings.SCRIBEAR_SESSION_COOKIE_SECURE,
-        path="/",
-    )
-
-
-def hash_tracking_token(token: str) -> str:
-    """Return the SHA-256 hex digest for a job tracking token."""
-    return hashlib.sha256(token.encode("utf-8")).hexdigest()
-
-
-def generate_tracking_token() -> tuple[str, str]:
-    """Generate a random tracking token and its SHA-256 hash."""
-    token = secrets.token_urlsafe(TRACKING_TOKEN_BYTES)
-    return token, hash_tracking_token(token)
+def sign_tracking_token(job_id: uuid.UUID) -> str:
+    """Sign the job ID so a submission retry can reproduce its link."""
+    return Signer(salt=TRACKING_TOKEN_SALT).sign(str(job_id))
 
 
 def authorize_job_access(request, job: Job) -> bool:
@@ -68,12 +28,12 @@ def authorize_job_access(request, job: Job) -> bool:
     auth_header = request.headers.get("Authorization")
     if auth_header is not None:
         parts = auth_header.split()
-        if len(parts) != 2 or parts[0].lower() != "bearer" or not parts[1]:
+        if len(parts) != 2 or parts[0].lower() != "bearer":
             return False
-        return hmac.compare_digest(
-            hash_tracking_token(parts[1]),
-            job.tracking_token_hash,
-        )
+        try:
+            return Signer(salt=TRACKING_TOKEN_SALT).unsign(parts[1]) == str(job.id)
+        except BadSignature:
+            return False
 
     session_id = get_session_id(request)
     if session_id is None:

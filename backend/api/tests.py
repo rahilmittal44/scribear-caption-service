@@ -6,7 +6,6 @@ from pathlib import Path
 from django.conf import settings
 from django.test import Client, TestCase, override_settings
 
-from .auth import hash_tracking_token
 from .models import Job
 from .validators import InvalidMediaUrlError, normalize_youtube_url
 
@@ -38,6 +37,7 @@ class NormalizeYouTubeUrlTests(TestCase):
             "https://vimeo.com/123456",
             "https://www.youtube.com/playlist?list=PL12345",
             "https://www.youtube.com/watch?v=too_short",
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ%0A",
             "https://user:pass@www.youtube.com/watch?v=dQw4w9WgXcQ",
         ]
         for url in invalid_urls:
@@ -62,6 +62,9 @@ class JobsApiTests(TestCase):
         idempotency_key: str | None = None,
     ):
         headers = {}
+        csrf_cookie = client.cookies.get(settings.CSRF_COOKIE_NAME)
+        if csrf_cookie is not None:
+            headers["HTTP_X_CSRFTOKEN"] = csrf_cookie.value
         if idempotency_key is not None:
             headers["HTTP_IDEMPOTENCY_KEY"] = idempotency_key
         return client.post(
@@ -71,7 +74,7 @@ class JobsApiTests(TestCase):
             **headers,
         )
 
-    def test_create_job_hashes_token(self):
+    def test_create_job_stores_canonical_url(self):
         response = self._post_job(
             self.client,
             "https://youtu.be/dQw4w9WgXcQ",
@@ -82,20 +85,30 @@ class JobsApiTests(TestCase):
         self.assertIn("#token=", payload["tracking_url"])
 
         job_id = payload["job_id"]
-        token = payload["tracking_url"].split("#token=", 1)[1]
         job = Job.objects.get(id=job_id)
         self.assertEqual(
             job.media_url, "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
         )
         self.assertEqual(job.state, Job.State.QUEUED_ACQUISITION)
-        self.assertEqual(job.tracking_token_hash, hash_tracking_token(token))
-        self.assertNotEqual(job.tracking_token_hash, token)
+
+    def test_submission_requires_django_csrf_token(self):
+        browser = Client(enforce_csrf_checks=True)
+        setup = self._start_session(browser)
+        self.assertIn(settings.CSRF_COOKIE_NAME, setup.cookies)
+        media_url = "https://youtu.be/dQw4w9WgXcQ"
+        blocked = browser.post(
+            "/api/jobs/", data={"media_url": media_url}, content_type="application/json"
+        )
+        self.assertEqual(blocked.status_code, 403)
+        self.assertEqual(blocked.json()["error"]["code"], "CSRF_FAILED")
+        self.assertEqual(Job.objects.count(), 0)
+        self.assertEqual(self._post_job(browser, media_url).status_code, 202)
 
     def test_session_setup_sets_cookie_without_creating_job(self):
         browser = Client(enforce_csrf_checks=True)
         non_json = browser.post("/api/session/", data={"example": "form"})
         self.assertEqual(non_json.status_code, 415)
-        cookie_name = settings.SCRIBEAR_SESSION_COOKIE_NAME
+        cookie_name = settings.SESSION_COOKIE_NAME
         self.assertNotIn(cookie_name, browser.cookies)
         self.assertIn(cookie_name, self._start_session(browser).cookies)
         self.assertNotIn(cookie_name, self._start_session(browser).cookies)
@@ -106,15 +119,15 @@ class JobsApiTests(TestCase):
         for cookie in (None, "invalid"):
             with self.subTest(cookie=cookie):
                 if cookie is not None:
-                    browser.cookies[settings.SCRIBEAR_SESSION_COOKIE_NAME] = cookie
+                    browser.cookies[settings.SESSION_COOKIE_NAME] = cookie
                 response = self._post_job(browser, "https://youtu.be/dQw4w9WgXcQ", "submit-1")
                 self.assertEqual(response.status_code, 400)
                 self.assertEqual(response.json()["error"]["code"], "SESSION_REQUIRED")
                 self.assertEqual(Job.objects.count(), 0)
 
     def test_retry_after_lost_first_response_returns_original_job(self):
-        browser = Client()
-        retrying_browser = Client()
+        browser = Client(enforce_csrf_checks=True)
+        retrying_browser = Client(enforce_csrf_checks=True)
         retrying_browser.cookies.update(self._start_session(browser).cookies)
         media_url = "https://youtu.be/dQw4w9WgXcQ"
 
@@ -124,7 +137,12 @@ class JobsApiTests(TestCase):
         retry = self._post_job(retrying_browser, media_url, "submit-1")
         self.assertEqual(retry.status_code, 202)
         self.assertEqual(retry.json()["job_id"], first.json()["job_id"])
+        self.assertEqual(retry.json()["tracking_url"], first.json()["tracking_url"])
         self.assertEqual(Job.objects.count(), 1)
+        path, token = retry.json()["tracking_url"].split("#token=", 1)
+        tracked_job = Client().get(f"/api{path}/", HTTP_AUTHORIZATION=f"Bearer {token}")
+        self.assertEqual(tracked_job.status_code, 200)
+        self.assertEqual(tracked_job.json()["job_id"], retry.json()["job_id"])
 
         resubmission = self._post_job(retrying_browser, media_url, "submit-2")
         self.assertEqual(resubmission.status_code, 202)
@@ -134,6 +152,11 @@ class JobsApiTests(TestCase):
             first.json()["tracking_url"].split("#token=", 1)[1],
         )
         self.assertEqual(Job.objects.count(), 2)
+        other_job_id = resubmission.json()["job_id"]
+        wrong_job = Client().get(
+            f"/api/jobs/{other_job_id}/", HTTP_AUTHORIZATION=f"Bearer {token}"
+        )
+        self.assertEqual(wrong_job.status_code, 403)
 
     def test_create_job_rejects_invalid_url_and_non_json(self):
         non_json = self.client.post("/api/jobs/", data={"media_url": "abc"})
@@ -144,6 +167,16 @@ class JobsApiTests(TestCase):
         )
         self.assertEqual(bad_url.status_code, 400)
         self.assertEqual(bad_url.json()["error"]["code"], "INVALID_MEDIA_URL")
+        self.assertEqual(Job.objects.count(), 0)
+
+    def test_oversized_body_returns_json_413(self):
+        response = self.client.post(
+            "/api/jobs/",
+            data=b"x" * (settings.DATA_UPLOAD_MAX_MEMORY_SIZE + 1),
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 413)
+        self.assertEqual(response.json()["error"]["code"], "PAYLOAD_TOO_LARGE")
         self.assertEqual(Job.objects.count(), 0)
 
     @override_settings(SCRIBEAR_MAX_UNFINISHED_JOBS_PER_SESSION=1)
@@ -288,19 +321,28 @@ class JobsApiTests(TestCase):
                 )
                 self.assertIn(b"WEBVTT", b"".join(download.streaming_content))
 
-                # Path outside /data/jobs is blocked (traversal or sibling dir).
-                other_file = Path(tmpdir) / "secret.vtt"
+                other_job_id = uuid.uuid4()
+                other_file = Path(tmpdir) / "jobs" / str(other_job_id) / f"{other_job_id}.vtt"
+                other_file.parent.mkdir()
                 other_file.write_text("WEBVTT\n")
-                for bad_path in ("../../etc/passwd", "secret.vtt"):
+                for bad_path in (
+                    "../../etc/passwd",
+                    str(vtt_file),
+                    other_file.relative_to(tmpdir).as_posix(),
+                ):
                     job.caption_location = bad_path
                     job.save()
                     blocked = self.client.get(f"/api/jobs/{job_id}/result/")
                     self.assertEqual(blocked.status_code, 409)
 
-    @override_settings(
-        SCRIBEAR_MAX_UNFINISHED_JOBS_PER_SESSION=2,
-        SCRIBEAR_MAX_SUBMISSIONS_PER_WINDOW=5,
-    )
+                job.caption_location = vtt_file.relative_to(tmpdir).as_posix()
+                job.save()
+                vtt_file.unlink()
+                vtt_file.symlink_to(other_file)
+                blocked = self.client.get(f"/api/jobs/{job_id}/result/")
+                self.assertEqual(blocked.status_code, 409)
+
+    @override_settings(SCRIBEAR_MAX_UNFINISHED_JOBS_PER_SESSION=2)
     def test_unfinished_job_limit_and_slot_release(self):
         r1 = self._post_job(self.client, "https://youtu.be/dQw4w9WgXcQ")
         r2 = self._post_job(self.client, "https://youtu.be/9bZkp7q19f0")
@@ -310,7 +352,6 @@ class JobsApiTests(TestCase):
         r3 = self._post_job(self.client, "https://youtu.be/3JZ_D3ELwOQ")
         self.assertEqual(r3.status_code, 429)
         self.assertEqual(r3.json()["error"]["code"], "TOO_MANY_UNFINISHED_JOBS")
-        self.assertIn("Retry-After", r3)
 
         # Completing one job frees a slot.
         job = Job.objects.get(id=r1.json()["job_id"])
@@ -320,19 +361,9 @@ class JobsApiTests(TestCase):
         r4 = self._post_job(self.client, "https://youtu.be/3JZ_D3ELwOQ")
         self.assertEqual(r4.status_code, 202)
 
-    @override_settings(
-        SCRIBEAR_MAX_UNFINISHED_JOBS_PER_SESSION=10,
-        SCRIBEAR_MAX_SUBMISSIONS_PER_WINDOW=2,
-    )
-    def test_rate_limit_window_enforced(self):
-        self.assertEqual(
-            self._post_job(self.client, "https://youtu.be/dQw4w9WgXcQ").status_code,
-            202,
-        )
-        self.assertEqual(
-            self._post_job(self.client, "https://youtu.be/9bZkp7q19f0").status_code,
-            202,
-        )
-        limited = self._post_job(self.client, "https://youtu.be/3JZ_D3ELwOQ")
-        self.assertEqual(limited.status_code, 429)
-        self.assertEqual(limited.json()["error"]["code"], "RATE_LIMIT_EXCEEDED")
+    def test_completed_jobs_do_not_reduce_capacity_for_new_submissions(self):
+        for _ in range(11):
+            response = self._post_job(self.client, "https://youtu.be/dQw4w9WgXcQ")
+            self.assertEqual(response.status_code, 202)
+            Job.objects.filter(id=response.json()["job_id"]).update(state=Job.State.COMPLETED)
+        self.assertEqual(Job.objects.count(), 11)

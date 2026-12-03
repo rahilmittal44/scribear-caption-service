@@ -1,8 +1,6 @@
 import os
 from pathlib import Path
 
-BASE_DIR = Path(__file__).resolve().parent.parent
-
 SECRET_KEY = os.environ["DJANGO_SECRET_KEY"]
 ALLOWED_HOSTS = os.environ["DJANGO_ALLOWED_HOSTS"].split(",")
 INSTALLED_APPS = [
@@ -15,17 +13,17 @@ TIME_ZONE = "UTC"
 USE_TZ = True
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
 ]
 CONNECT_TIMEOUT_SECONDS = 3
 SECONDS_PER_DAY = 60 * 60 * 24
 DEFAULT_SESSION_COOKIE_MAX_AGE_SECONDS = 14 * SECONDS_PER_DAY
 DEFAULT_MAX_UNFINISHED_JOBS_PER_SESSION = 5
-DEFAULT_MAX_SUBMISSIONS_PER_WINDOW = 10
-DEFAULT_RATE_LIMIT_WINDOW_SECONDS = 60
 DEFAULT_RECENT_JOBS_LIMIT = 50
 KIBIBYTE = 1024
-MAX_REQUEST_BODY_BYTES = 16 * KIBIBYTE
+DATA_UPLOAD_MAX_MEMORY_SIZE = 16 * KIBIBYTE
+CSRF_FAILURE_VIEW = "api.views.csrf_failure"
 
 DATABASES = {
     "default": {
@@ -40,16 +38,17 @@ DATABASES = {
 
 # Caption and media files live under /data/jobs/<job_id>/; DB paths are relative to /data.
 SCRIBEAR_DATA_DIR = Path(os.environ.get("SCRIBEAR_DATA_DIR", "/data"))
-SCRIBEAR_SESSION_COOKIE_NAME = os.environ.get(
+SESSION_ENGINE = "django.contrib.sessions.backends.signed_cookies"
+SESSION_COOKIE_NAME = os.environ.get(
     "SCRIBEAR_SESSION_COOKIE_NAME", "scribear_session"
 )
-SCRIBEAR_SESSION_COOKIE_MAX_AGE = int(
+SESSION_COOKIE_AGE = int(
     os.environ.get(
         "SCRIBEAR_SESSION_COOKIE_MAX_AGE",
         str(DEFAULT_SESSION_COOKIE_MAX_AGE_SECONDS),
     )
 )
-SCRIBEAR_SESSION_COOKIE_SECURE = os.environ.get(
+SESSION_COOKIE_SECURE = os.environ.get(
     "SCRIBEAR_SESSION_COOKIE_SECURE", ""
 ).lower() in {"1", "true", "yes"}
 SCRIBEAR_MAX_UNFINISHED_JOBS_PER_SESSION = int(
@@ -58,19 +57,6 @@ SCRIBEAR_MAX_UNFINISHED_JOBS_PER_SESSION = int(
         str(DEFAULT_MAX_UNFINISHED_JOBS_PER_SESSION),
     )
 )
-SCRIBEAR_MAX_SUBMISSIONS_PER_WINDOW = int(
-    os.environ.get(
-        "SCRIBEAR_MAX_SUBMISSIONS_PER_WINDOW",
-        str(DEFAULT_MAX_SUBMISSIONS_PER_WINDOW),
-    )
-)
-SCRIBEAR_RATE_LIMIT_WINDOW_SECONDS = int(
-    os.environ.get(
-        "SCRIBEAR_RATE_LIMIT_WINDOW_SECONDS",
-        str(DEFAULT_RATE_LIMIT_WINDOW_SECONDS),
-    )
-)
 SCRIBEAR_RECENT_JOBS_LIMIT = int(
     os.environ.get("SCRIBEAR_RECENT_JOBS_LIMIT", str(DEFAULT_RECENT_JOBS_LIMIT))
 )
-SCRIBEAR_MAX_BODY_BYTES = MAX_REQUEST_BODY_BYTES

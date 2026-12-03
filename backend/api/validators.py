@@ -1,7 +1,10 @@
 import re
 from urllib.parse import parse_qs, urlsplit
 
-YOUTUBE_VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+from django.core.exceptions import ValidationError
+from django.core.validators import URLValidator
+
+YOUTUBE_VIDEO_ID_RE = re.compile(r"[A-Za-z0-9_-]{11}")
 YOUTUBE_HOSTS = frozenset(
     {
         "youtube.com",
@@ -11,7 +14,7 @@ YOUTUBE_HOSTS = frozenset(
     }
 )
 YOUTU_BE_HOSTS = frozenset({"youtu.be", "www.youtu.be"})
-MAX_URL_LENGTH = 2048
+validate_http_url = URLValidator(schemes=["http", "https"])
 
 
 class InvalidMediaUrlError(ValueError):
@@ -23,21 +26,21 @@ def _extract_video_id(parsed) -> str | None:
     path_parts = [part for part in parsed.path.split("/") if part]
 
     if host in YOUTU_BE_HOSTS:
-        if len(path_parts) == 1 and YOUTUBE_VIDEO_ID_RE.match(path_parts[0]):
+        if len(path_parts) == 1 and YOUTUBE_VIDEO_ID_RE.fullmatch(path_parts[0]):
             return path_parts[0]
         return None
 
     if host in YOUTUBE_HOSTS:
         if path_parts == ["watch"]:
             video_ids = parse_qs(parsed.query).get("v", [])
-            if len(video_ids) == 1 and YOUTUBE_VIDEO_ID_RE.match(video_ids[0]):
+            if len(video_ids) == 1 and YOUTUBE_VIDEO_ID_RE.fullmatch(video_ids[0]):
                 return video_ids[0]
             return None
 
         if (
             len(path_parts) == 2
             and path_parts[0] in {"shorts", "live", "embed"}
-            and YOUTUBE_VIDEO_ID_RE.match(path_parts[1])
+            and YOUTUBE_VIDEO_ID_RE.fullmatch(path_parts[1])
         ):
             return path_parts[1]
 
@@ -50,18 +53,13 @@ def normalize_youtube_url(raw_url: object) -> str:
         raise InvalidMediaUrlError("Enter a supported public YouTube video URL.")
 
     candidate = raw_url.strip()
-    if not candidate or len(candidate) > MAX_URL_LENGTH:
-        raise InvalidMediaUrlError("Enter a supported public YouTube video URL.")
-
     try:
+        validate_http_url(candidate)
         parsed = urlsplit(candidate)
-    except ValueError as exc:
+    except (ValidationError, ValueError) as exc:
         raise InvalidMediaUrlError(
             "Enter a supported public YouTube video URL."
         ) from exc
-
-    if parsed.scheme.lower() not in {"http", "https"}:
-        raise InvalidMediaUrlError("Enter a supported public YouTube video URL.")
 
     if parsed.username is not None or parsed.password is not None:
         raise InvalidMediaUrlError("Enter a supported public YouTube video URL.")
