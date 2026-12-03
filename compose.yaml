@@ -1,5 +1,8 @@
 x-django: &django
   build: ./backend
+  # Restart after a crash or a host reboot. A restarted caption worker also
+  # runs RQ maintenance, which recovers jobs a dead worker left behind.
+  restart: unless-stopped
   volumes:
     - job-media:/data
   environment:
@@ -16,6 +19,7 @@ x-django: &django
 services:
   web:
     build: ./web
+    restart: unless-stopped
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]
       interval: 5s
@@ -49,6 +53,7 @@ services:
 
   redis:
     image: redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    restart: unless-stopped
     command: ["redis-server", "--appendonly", "yes"]
     volumes:
       - redis-data:/data
@@ -60,6 +65,7 @@ services:
 
   db:
     image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+    restart: unless-stopped
     environment:
       POSTGRES_DB: scribear
       POSTGRES_USER: scribear
