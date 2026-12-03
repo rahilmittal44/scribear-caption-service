@@ -1,0 +1,17 @@
+extend = "../../ruff.toml"
+
+[lint]
+extend-select = ["TID251", "TID252"]
+
+[lint.flake8-tidy-imports]
+ban-relative-imports = "parents"
+
+[lint.flake8-tidy-imports.banned-api]
+"api".msg = "Keep job state and queue operations in the Django API layer."
+"backend.api".msg = "Keep job state and queue operations in the Django API layer."
+"scribear".msg = "Pass configuration into captioning from the caller."
+"backend.scribear".msg = "Pass configuration into captioning from the caller."
+"django".msg = "Keep captioning independent of Django."
+"psycopg".msg = "Access PostgreSQL from the job layer."
+"redis".msg = "Access Redis from the job layer."
+"rq".msg = "Run RQ tasks in the job layer."
