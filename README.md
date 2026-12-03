@@ -112,7 +112,7 @@ CI runs on pull requests and pushes to `main`.
 
 | Check | What it verifies |
 | --- | --- |
-| Lint | Ruff, GitHub Actions syntax, and the resolved Compose configuration |
+| Lint | Ruff, GitHub Actions syntax, secrets in git history, and the resolved Compose configuration |
 | Django + PostgreSQL | Schema migration drift, jobs API tests, and the website and API health checks |
 | RQ + Redis smoke | Caption generation, concurrent duplicate delivery, crash recovery, retry exhaustion, and draining a 25-job backlog |
 | smoke | All three checks passed |
