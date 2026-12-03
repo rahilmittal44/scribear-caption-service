@@ -184,6 +184,10 @@ the following from the repository root with uv installed.
 uv pip compile backend/requirements.in --python-version 3.12 --python-platform linux --upgrade -o backend/requirements.txt
 ```
 
+Dependabot does not regenerate `requirements.txt` the way this command does and
+can drop indirect dependencies. On a Dependabot pip pull request, check out its
+branch, run the command above without `--upgrade`, and push the result.
+
 For Docker image updates, use the official tag's multi-platform index digest so
 both Apple Silicon and Linux AMD64 can build it. For checkout updates, verify the
 release commit in `actions/checkout`. Review the pin changes together with the
