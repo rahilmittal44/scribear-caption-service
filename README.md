@@ -143,6 +143,15 @@ and branch destinations, such as `84->87`. The reports establish a baseline
 without a minimum percentage. RQ worker smoke tests run separately, including
 tests that fork or kill a process.
 
+### Deferred coverage policy
+
+- Publish separate branch-only percentages in GitHub Actions and retain the
+  detailed HTML reports as downloadable artifacts.
+- Measure the API, captioning, and worker code before setting separate
+  baselines. Add a CI check for drops below each baseline.
+- When executable frontend code is added, require tests and a branch coverage
+  report that includes all frontend source files, including unimported files.
+
 Add jobs API tests under `backend/api/`. The backend Docker image copies that
 package, and the GitHub Actions workflow discovers the tests with
 `manage.py test api`. If you add a separate suite that needs Docker, make its
@@ -163,6 +172,19 @@ For Docker image updates, use the official tag's multi-platform index digest so
 both Apple Silicon and Linux AMD64 can build it. For checkout updates, verify the
 release commit in `actions/checkout`. Review the pin changes together with the
 Compose smoke test results before merging.
+
+## Deferred media cleanup
+
+- Decide how long to keep source audio, intermediate files, and WebVTT
+  downloads after a job reaches a terminal state.
+- Decide whether cleanup runs as a scheduled job or a separate service.
+  Preserve files still needed by active jobs and retries, and define what the
+  download API returns after captions expire.
+- Keep file retention independent of Redis task expiry and decide whether
+  PostgreSQL job history remains visible after its files are removed.
+- Include the per-job Lumen chunk cache (`<job_id>.lumen-cache-v1/`), which
+  stays after the VTT is written. Decide cleanup after the frontend and the
+  VTT download responses are finished.
 
 ## First product milestone
 
