@@ -47,6 +47,14 @@ class NormalizeYouTubeUrlTests(TestCase):
 
 
 class JobsApiTests(TestCase):
+    def setUp(self):
+        self._start_session(self.client)
+
+    def _start_session(self, client: Client):
+        response = client.post("/api/session/", data={}, content_type="application/json")
+        self.assertEqual(response.status_code, 204)
+        return response
+
     def _post_job(
         self,
         client: Client,
@@ -63,7 +71,7 @@ class JobsApiTests(TestCase):
             **headers,
         )
 
-    def test_create_job_sets_session_cookie_and_hashes_token(self):
+    def test_create_job_hashes_token(self):
         response = self._post_job(
             self.client,
             "https://youtu.be/dQw4w9WgXcQ",
@@ -72,7 +80,6 @@ class JobsApiTests(TestCase):
         payload = response.json()
         self.assertEqual(payload["status"], "queued")
         self.assertIn("#token=", payload["tracking_url"])
-        self.assertIn(settings.SCRIBEAR_SESSION_COOKIE_NAME, response.cookies)
 
         job_id = payload["job_id"]
         token = payload["tracking_url"].split("#token=", 1)[1]
@@ -83,6 +90,50 @@ class JobsApiTests(TestCase):
         self.assertEqual(job.state, Job.State.QUEUED_ACQUISITION)
         self.assertEqual(job.tracking_token_hash, hash_tracking_token(token))
         self.assertNotEqual(job.tracking_token_hash, token)
+
+    def test_session_setup_sets_cookie_without_creating_job(self):
+        browser = Client(enforce_csrf_checks=True)
+        non_json = browser.post("/api/session/", data={"example": "form"})
+        self.assertEqual(non_json.status_code, 415)
+        cookie_name = settings.SCRIBEAR_SESSION_COOKIE_NAME
+        self.assertNotIn(cookie_name, browser.cookies)
+        self.assertIn(cookie_name, self._start_session(browser).cookies)
+        self.assertNotIn(cookie_name, self._start_session(browser).cookies)
+        self.assertEqual(Job.objects.count(), 0)
+
+    def test_submit_without_session_creates_no_job(self):
+        browser = Client()
+        for cookie in (None, "invalid"):
+            with self.subTest(cookie=cookie):
+                if cookie is not None:
+                    browser.cookies[settings.SCRIBEAR_SESSION_COOKIE_NAME] = cookie
+                response = self._post_job(browser, "https://youtu.be/dQw4w9WgXcQ", "submit-1")
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.json()["error"]["code"], "SESSION_REQUIRED")
+                self.assertEqual(Job.objects.count(), 0)
+
+    def test_retry_after_lost_first_response_returns_original_job(self):
+        browser = Client()
+        retrying_browser = Client()
+        retrying_browser.cookies.update(self._start_session(browser).cookies)
+        media_url = "https://youtu.be/dQw4w9WgXcQ"
+
+        first = self._post_job(browser, media_url, "submit-1")
+        self.assertEqual(first.status_code, 202)
+        # The retrying client only received the session setup response.
+        retry = self._post_job(retrying_browser, media_url, "submit-1")
+        self.assertEqual(retry.status_code, 202)
+        self.assertEqual(retry.json()["job_id"], first.json()["job_id"])
+        self.assertEqual(Job.objects.count(), 1)
+
+        resubmission = self._post_job(retrying_browser, media_url, "submit-2")
+        self.assertEqual(resubmission.status_code, 202)
+        self.assertNotEqual(resubmission.json()["job_id"], first.json()["job_id"])
+        self.assertNotEqual(
+            resubmission.json()["tracking_url"].split("#token=", 1)[1],
+            first.json()["tracking_url"].split("#token=", 1)[1],
+        )
+        self.assertEqual(Job.objects.count(), 2)
 
     def test_create_job_rejects_invalid_url_and_non_json(self):
         non_json = self.client.post("/api/jobs/", data={"media_url": "abc"})
@@ -132,6 +183,8 @@ class JobsApiTests(TestCase):
         self.assertEqual(empty.status_code, 200)
         self.assertEqual(empty.json(), {"jobs": []})
 
+        self._start_session(client_a)
+        self._start_session(client_b)
         res_a = self._post_job(client_a, "https://youtu.be/dQw4w9WgXcQ")
         res_b = self._post_job(client_b, "https://youtu.be/9bZkp7q19f0")
 

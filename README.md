@@ -19,6 +19,17 @@ Stop the stack with `docker compose down`. The named volume keeps PostgreSQL dat
 The Compose defaults are for local development and CI. Configure credentials,
 allowed hosts, and HTTPS before deploying to the VM.
 
+## Submitting jobs
+
+Send a JSON `POST /api/session/` with an empty object before submitting the
+first job. Wait for the `204` response and retain its signed session cookie.
+Requests to `POST /api/jobs/` without a valid session return `SESSION_REQUIRED`.
+
+Send each new job with a fresh `Idempotency-Key`. If the response is lost,
+retry with the same session cookie, key and video to get the existing job ID.
+Reusing a key for a different video returns `409 Conflict`. A deliberate
+resubmission uses a fresh key even when the video is the same.
+
 ## Backend captioning
 
 Once acquired media is available, the job worker can call the synchronous
