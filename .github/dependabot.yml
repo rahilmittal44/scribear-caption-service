@@ -1,5 +1,7 @@
 # Dependabot opens one grouped pull request per ecosystem each month.
 # CI must pass before merging; Docker and Action updates keep their SHA pins.
+# Major upgrades (and new Python, Postgres or Redis versions) are deliberate
+# changes we make ourselves, so Dependabot skips them.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -9,6 +11,9 @@ updates:
     groups:
       actions:
         patterns: ["*"]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: pip
     directory: /backend
@@ -17,7 +22,12 @@ updates:
     groups:
       python:
         patterns: ["*"]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
 
+  # Images only receive new digests for the tag we chose, such as
+  # python:3.12-slim or postgres:17, which brings in base-image security fixes.
   - package-ecosystem: docker
     directories: [/backend, /web]
     schedule:
@@ -25,6 +35,10 @@ updates:
     groups:
       docker-images:
         patterns: ["*"]
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          ["version-update:semver-major", "version-update:semver-minor"]
 
   - package-ecosystem: docker-compose
     directory: /
@@ -33,3 +47,7 @@ updates:
     groups:
       compose-images:
         patterns: ["*"]
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          ["version-update:semver-major", "version-update:semver-minor"]
