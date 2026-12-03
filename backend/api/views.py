@@ -4,10 +4,10 @@ from pathlib import Path
 
 from django.conf import settings
 from django.db import IntegrityError, connection, transaction
-from django.http import FileResponse, JsonResponse
+from django.http import FileResponse, HttpResponse, JsonResponse
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
-from django.views.decorators.http import require_http_methods, require_safe
+from django.views.decorators.http import require_http_methods, require_POST, require_safe
 
 from .auth import (
     attach_session_cookie,
@@ -197,12 +197,18 @@ def _handle_create_job(request) -> JsonResponse:
         return parsed
     media_url, idempotency_key = parsed
 
-    session_id, is_new_session = get_or_create_session_id(request)
+    session_id = get_session_id(request)
+    if session_id is None:
+        return _error_response(
+            "SESSION_REQUIRED",
+            "Start a browser session before submitting a job.",
+            status=400,
+        )
 
     with transaction.atomic():
         _acquire_session_lock(session_id)
 
-        if idempotency_key is not None and not is_new_session:
+        if idempotency_key is not None:
             existing = (
                 Job.objects.select_for_update()
                 .filter(session_id=session_id, idempotency_key=idempotency_key)
@@ -235,7 +241,7 @@ def _handle_create_job(request) -> JsonResponse:
                 raise
             return _idempotent_replay_response(existing, media_url)
 
-    response = JsonResponse(
+    return JsonResponse(
         {
             "job_id": str(job.id),
             "status": job.public_status,
@@ -243,6 +249,22 @@ def _handle_create_job(request) -> JsonResponse:
         },
         status=202,
     )
+
+
+@csrf_exempt
+@require_POST
+def start_session(request):
+    """Set the session cookie before a submission can write a job."""
+    # Require JSON, as job submission does, to prevent cross-origin form posts.
+    if request.content_type != "application/json":
+        return _error_response(
+            "UNSUPPORTED_MEDIA_TYPE",
+            "Content-Type must be application/json.",
+            status=415,
+        )
+    session_id, is_new_session = get_or_create_session_id(request)
+    response = HttpResponse(status=204)
+    response["Cache-Control"] = "no-store"
     if is_new_session:
         attach_session_cookie(response, session_id)
     return response
