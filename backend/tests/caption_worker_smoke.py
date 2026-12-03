@@ -1,4 +1,4 @@
-"""Run caption jobs through Redis, including duplicate delivery and a killed job process."""
+"""Exercise caption delivery, recovery, and backlog draining through Redis."""
 
 import io
 import os
@@ -20,6 +20,10 @@ EXPECTED_VTT = "WEBVTT\n\n00:00:00.000 --> 00:00:00.800\nhello\n"
 SAMPLE_RATE_HZ = 16_000
 PCM_SAMPLE_BYTES = 2
 WORKER_WAIT_SECONDS = 15
+BACKLOG_DRAIN_TIMEOUT_SECONDS = 60
+BACKLOG_WORKERS = 2
+INITIAL_BACKLOG_JOBS = 20
+LATE_ARRIVAL_JOBS = 5
 
 
 def make_job(data_dir, Job):
@@ -146,6 +150,93 @@ def check_worker(data_dir):
         Job.objects.filter(pk__in=(regular.pk, interrupted.pk, failed.pk)).delete()
 
 
+def check_backlog(data_dir):
+    from api.caption_queue import caption_queue
+    from api.models import Job
+    from rq import get_current_job
+    from rq.job import JobStatus
+
+    initial = [make_job(data_dir, Job) for _ in range(INITIAL_BACKLOG_JOBS)]
+    later = [make_job(data_dir, Job) for _ in range(LATE_ARRIVAL_JOBS)]
+    jobs = initial + later
+    retry_job = initial[-1]
+    parked_jobs = {str(job.pk) for job in initial[:BACKLOG_WORKERS]}
+    queue = caption_queue()
+    context = get_context("fork")
+    both_started = context.Event()
+    release = context.Event()
+    activity_lock = context.Lock()
+    active = context.Value("i", 0, lock=False)
+    peak = context.Value("i", 0, lock=False)
+
+    def transcription(audio, key):
+        task = get_current_job()
+        job_id = task.args[0]
+        with activity_lock:
+            active.value += 1
+            peak.value = max(peak.value, active.value)
+            if active.value == BACKLOG_WORKERS:
+                both_started.set()
+        try:
+            if job_id in parked_jobs:
+                assert release.wait(WORKER_WAIT_SECONDS), "Workers were never released"
+            if job_id == str(retry_job.pk) and task.retries_left:
+                raise RuntimeError("Simulated temporary transcription failure")
+            return f"Job [T:40] {job_id} [T:80]"
+        finally:
+            with activity_lock:
+                active.value -= 1
+
+    workers = [
+        context.Process(target=call_command, args=("run_caption_worker",), kwargs={"burst": True})
+        for _ in range(BACKLOG_WORKERS)
+    ]
+    try:
+        initial_tasks = [enqueue(job) for job in initial]
+        connections.close_all()
+        with (
+            patch.dict(os.environ, {"LUMEN_API_KEY": "offline-worker-smoke"}),
+            patch("captioning.lecture.timestamped_text", side_effect=transcription),
+        ):
+            for worker in workers:
+                worker.start()
+
+            assert both_started.wait(WORKER_WAIT_SECONDS), "Both workers must reach transcription"
+            running = set(queue.started_job_registry.get_job_ids(cleanup=False))
+            assert running == set(initial_tasks[:BACKLOG_WORKERS]), "Unexpected initial active jobs"
+            waiting = initial_tasks[BACKLOG_WORKERS:]
+            assert queue.get_job_ids() == waiting, "Initial backlog is missing or out of order"
+
+            late_tasks = [enqueue(job) for job in later]
+            assert set(queue.started_job_registry.get_job_ids(cleanup=False)) == running
+            assert queue.get_job_ids() == waiting + late_tasks, "Late arrivals must join the backlog"
+            release.set()
+
+            for worker in workers:
+                worker.join(BACKLOG_DRAIN_TIMEOUT_SECONDS)
+                assert worker.exitcode == 0, "Worker failed or did not drain the backlog"
+
+        assert peak.value == BACKLOG_WORKERS and active.value == 0
+        assert not queue.get_job_ids(), "Queue still has waiting jobs"
+        assert not queue.started_job_registry.get_job_ids(cleanup=False), "Queue still has active jobs"
+        for job, task_id in zip(jobs, initial_tasks + late_tasks, strict=True):
+            assert queue.fetch_job(task_id).get_status() == JobStatus.FINISHED, task_id
+            job.refresh_from_db()
+            assert job.state == Job.State.COMPLETED, job.pk
+            assert job.captioning_attempts == (2 if job.pk == retry_job.pk else 1), job.pk
+            assert job.caption_location == job.relative_caption_path.as_posix(), job.pk
+            output = (data_dir / job.caption_location).read_text()
+            assert output.startswith("WEBVTT\n") and str(job.pk) in output, job.pk
+        print(f"RQ backlog drained {len(jobs)} jobs with {BACKLOG_WORKERS} workers, including late arrivals and a retry")
+    finally:
+        release.set()
+        for worker in workers:
+            if worker.is_alive():
+                worker.terminate()
+                worker.join(WORKER_WAIT_SECONDS)
+        Job.objects.filter(pk__in=[job.pk for job in jobs]).delete()
+
+
 if __name__ == "__main__":
     os.environ.setdefault("DJANGO_SETTINGS_MODULE", "scribear.settings")
     django.setup()
@@ -154,3 +245,4 @@ if __name__ == "__main__":
         data_dir = Path(temp)
         with override_settings(SCRIBEAR_DATA_DIR=data_dir, ALLOWED_HOSTS=["testserver"]):
             check_worker(data_dir)
+            check_backlog(data_dir)

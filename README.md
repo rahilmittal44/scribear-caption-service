@@ -107,7 +107,7 @@ CI runs on pull requests and pushes to `main`.
 | --- | --- |
 | Lint | Ruff, GitHub Actions syntax, and the resolved Compose configuration |
 | Django + PostgreSQL | Schema migration drift, jobs API tests, and the website and API health checks |
-| RQ + Redis smoke | Caption generation, concurrent duplicate delivery, crash recovery, and the public result after retry exhaustion |
+| RQ + Redis smoke | Caption generation, concurrent duplicate delivery, crash recovery, retry exhaustion, and draining a 25-job backlog |
 | smoke | All three checks passed |
 
 If branch protection is available for the repository, require the `smoke`
