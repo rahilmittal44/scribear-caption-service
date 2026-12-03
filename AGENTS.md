@@ -52,6 +52,13 @@ docker compose config --quiet
 docker compose run --build --rm --no-deps -T backend python - < backend/tests/container_smoke.py
 ```
 
+- For Django jobs API or database changes, start the Compose stack and run
+  `docker compose exec -T backend python manage.py test api` against PostgreSQL.
+  Run this check before handing off the change and report if it was blocked.
+- Put Django jobs API tests in `backend/api/` so the Docker build includes
+  them and the existing GitHub Actions step discovers them. For a new test
+  suite that needs Docker, make its files and dependencies available in the
+  container and add a step to `.github/workflows/ci.yml` that runs it.
 - Use fixed Lumen responses in automated tests. Ask before making live calls
   that consume quota. Add regression coverage for behavior existing tests miss.
 - Review the diff and run `git diff --check`. In the handoff, say what changed,

@@ -23,6 +23,8 @@ jobs:
         run: docker compose config --quiet
       - name: Build and start services
         run: docker compose up --build --detach --wait --wait-timeout 90
+      - name: Test Django jobs API
+        run: docker compose exec -T backend python manage.py test api
       - name: Exercise captioning inside the backend container
         run: docker compose exec -T backend python - < backend/tests/container_smoke.py
       - name: Check website and API

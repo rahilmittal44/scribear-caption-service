@@ -44,7 +44,24 @@ response, run `docker compose exec -T backend python - < backend/tests/container
 ## GitHub Actions
 
 CI runs on pull requests and pushes to `main`. It builds and starts the Compose
-stack, checks the website and database-backed API, and tears down the CI stack.
+stack, runs the Django jobs API tests against PostgreSQL, checks the website
+and API, and tears down the CI stack.
+
+To run the Django jobs API tests locally with the same database engine as CI,
+run these commands from the repo root:
+
+```sh
+docker compose up --build --detach --wait
+docker compose exec -T backend python manage.py test api
+```
+
+Django creates a separate test database and removes it when the suite finishes.
+
+Add jobs API tests under `backend/api/`. The backend Docker image copies that
+package, and the GitHub Actions workflow discovers the tests with
+`manage.py test api`. If you add a separate suite that needs Docker, make its
+files and dependencies available in the container and add a step to
+`.github/workflows/ci.yml` to run it.
 
 ## Updating build dependencies
 
