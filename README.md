@@ -121,7 +121,8 @@ If branch protection is available for the repository, require the `smoke`
 status and one teammate's approval on `main`. This keeps the merge requirement
 stable when we add or reorganize individual CI jobs.
 
-Install Ruff 0.11.13 to run `ruff check backend` locally. The rules in
+Install Ruff 0.11.13 and run `ruff format backend` and `ruff check backend`
+before pushing. CI fails if either would change or flag a file. The rules in
 `ruff.toml` check Python errors, unused names, import order, common bug
 patterns, timezone-aware datetime usage, unused lint suppressions, and syntax
 that can be modernized for Python 3.12. If Go is installed,

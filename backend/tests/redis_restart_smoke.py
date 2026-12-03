@@ -29,11 +29,15 @@ def seed(queue, data_dir, job_model):
     jobs = [make_job(data_dir, job_model) for _ in range(QUEUED_JOB_COUNT)]
     tasks = [enqueue(job) for job in jobs]
     assert queue.get_job_ids() == tasks
-    print(json.dumps({
-        "redis_run_id": queue.connection.info("server")["run_id"],
-        "job_ids": [str(job.pk) for job in jobs],
-        "task_ids": tasks,
-    }))
+    print(
+        json.dumps(
+            {
+                "redis_run_id": queue.connection.info("server")["run_id"],
+                "job_ids": [str(job.pk) for job in jobs],
+                "task_ids": tasks,
+            }
+        )
+    )
 
 
 def drain_after_restart(queue, data_dir, job_model, fixture):
@@ -41,7 +45,9 @@ def drain_after_restart(queue, data_dir, job_model, fixture):
         "Redis server process did not restart"
     )
     job_ids, task_ids = fixture["job_ids"], fixture["task_ids"]
-    assert queue.get_job_ids() == task_ids, "Queued task IDs or their order changed on restart"
+    assert queue.get_job_ids() == task_ids, (
+        "Queued task IDs or their order changed on restart"
+    )
     assert not queue.started_job_registry.get_job_ids(cleanup=False)
     for job_id, task_id in zip(job_ids, task_ids, strict=True):
         task = queue.fetch_job(task_id)
@@ -60,30 +66,44 @@ def drain_after_restart(queue, data_dir, job_model, fixture):
 
     connections.close_all()
     workers = [
-        context.Process(target=call_command, args=("run_caption_worker",), kwargs={"burst": True})
+        context.Process(
+            target=call_command, args=("run_caption_worker",), kwargs={"burst": True}
+        )
         for _ in range(WORKER_COUNT)
     ]
     try:
         with (
             patch.dict(os.environ, {"LUMEN_API_KEY": "offline-redis-restart"}),
-            patch("captioning.lecture.timestamped_text", side_effect=fixed_transcription),
+            patch(
+                "captioning.lecture.timestamped_text", side_effect=fixed_transcription
+            ),
         ):
             for worker in workers:
                 worker.start()
             for worker in workers:
                 worker.join(DRAIN_TIMEOUT_SECONDS)
-                assert worker.exitcode == 0, "A worker failed to drain the restored queue"
+                assert worker.exitcode == 0, (
+                    "A worker failed to drain the restored queue"
+                )
 
         assert not queue.get_job_ids(), "Redis still has queued work"
-        assert not queue.started_job_registry.get_job_ids(cleanup=False), "Redis still has active work"
+        assert not queue.started_job_registry.get_job_ids(cleanup=False), (
+            "Redis still has active work"
+        )
         for job_id, task_id in zip(job_ids, task_ids, strict=True):
             job = job_model.objects.get(pk=job_id)
-            assert job.state == job_model.State.COMPLETED and job.captioning_attempts == 1, job_id
+            assert (
+                job.state == job_model.State.COMPLETED and job.captioning_attempts == 1
+            ), job_id
             assert queue.fetch_job(task_id).get_status() == JobStatus.FINISHED
             assert job.caption_location == job.relative_caption_path.as_posix()
             vtt = (data_dir / job.caption_location).read_text()
-            assert vtt == f"WEBVTT\n\n00:00:00.000 --> 00:00:00.800\nJob {job_id}\n", job_id
-        print(f"Two workers completed all {len(job_ids)} restored jobs on their first attempt")
+            assert vtt == f"WEBVTT\n\n00:00:00.000 --> 00:00:00.800\nJob {job_id}\n", (
+                job_id
+            )
+        print(
+            f"Two workers completed all {len(job_ids)} restored jobs on their first attempt"
+        )
     finally:
         for worker in workers:
             if worker.is_alive():

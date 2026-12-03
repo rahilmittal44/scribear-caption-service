@@ -20,7 +20,9 @@ def check_container(jobs_root):
             wav.writeframes(bytes(2 * rate))
 
         output = job / f"{job.name}.vtt"
-        with patch("captioning.lecture.timestamped_text", return_value="hello [T:80]") as lumen:
+        with patch(
+            "captioning.lecture.timestamped_text", return_value="hello [T:80]"
+        ) as lumen:
             caption_file(media, output, key="offline-smoke-test")
             lumen.assert_called_once()
         assert output.read_text() == "WEBVTT\n\n00:00:00.000 --> 00:00:00.800\nhello\n"

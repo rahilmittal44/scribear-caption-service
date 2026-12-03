@@ -29,7 +29,9 @@ LATE_ARRIVAL_JOBS = 5
 
 
 def make_job(data_dir, Job):
-    job = Job.objects.create(session_id="worker-smoke", state=Job.State.QUEUED_CAPTIONING)
+    job = Job.objects.create(
+        session_id="worker-smoke", state=Job.State.QUEUED_CAPTIONING
+    )
     audio = data_dir / job.relative_job_dir / "audio.wav"
     audio.parent.mkdir(parents=True)
     with wave.open(str(audio), "wb") as wav:
@@ -66,17 +68,23 @@ def check_duplicate_delivery(job):
     duplicate_id = enqueue(job)
     connections.close_all()
     workers = [
-        context.Process(target=call_command, args=("run_caption_worker",), kwargs={"burst": True})
+        context.Process(
+            target=call_command, args=("run_caption_worker",), kwargs={"burst": True}
+        )
         for _ in range(2)
     ]
     first, second = workers
     with patch("captioning.lecture.timestamped_text", side_effect=transcription):
         try:
             first.start()
-            assert started.wait(WORKER_WAIT_SECONDS), "First worker never reached transcription"
+            assert started.wait(WORKER_WAIT_SECONDS), (
+                "First worker never reached transcription"
+            )
             second.start()
             second.join(WORKER_SHUTDOWN_TIMEOUT_SECONDS)
-            assert second.exitcode == 0, "Duplicate worker did not finish while the first was active"
+            assert second.exitcode == 0, (
+                "Duplicate worker did not finish while the first was active"
+            )
             duplicate = caption_queue().fetch_job(duplicate_id)
             assert duplicate.get_status() == JobStatus.FINISHED
             job.refresh_from_db()
@@ -119,7 +127,9 @@ def check_worker(data_dir):
             enqueue(interrupted)
             enqueue(failed)
             connections.close_all()
-            with patch("captioning.lecture.timestamped_text", side_effect=fixed_transcription):
+            with patch(
+                "captioning.lecture.timestamped_text", side_effect=fixed_transcription
+            ):
                 call_command("run_caption_worker", burst=True)
 
         assert crash_marker.is_file()
@@ -193,7 +203,9 @@ def check_backlog(data_dir):
                 active.value -= 1
 
     workers = [
-        context.Process(target=call_command, args=("run_caption_worker",), kwargs={"burst": True})
+        context.Process(
+            target=call_command, args=("run_caption_worker",), kwargs={"burst": True}
+        )
         for _ in range(BACKLOG_WORKERS)
     ]
     try:
@@ -206,33 +218,49 @@ def check_backlog(data_dir):
             for worker in workers:
                 worker.start()
 
-            assert both_started.wait(WORKER_WAIT_SECONDS), "Both workers must reach transcription"
+            assert both_started.wait(WORKER_WAIT_SECONDS), (
+                "Both workers must reach transcription"
+            )
             running = set(queue.started_job_registry.get_job_ids(cleanup=False))
-            assert running == set(initial_tasks[:BACKLOG_WORKERS]), "Unexpected initial active jobs"
+            assert running == set(initial_tasks[:BACKLOG_WORKERS]), (
+                "Unexpected initial active jobs"
+            )
             waiting = initial_tasks[BACKLOG_WORKERS:]
-            assert queue.get_job_ids() == waiting, "Initial backlog is missing or out of order"
+            assert queue.get_job_ids() == waiting, (
+                "Initial backlog is missing or out of order"
+            )
 
             late_tasks = [enqueue(job) for job in later]
             assert set(queue.started_job_registry.get_job_ids(cleanup=False)) == running
-            assert queue.get_job_ids() == waiting + late_tasks, "Late arrivals must join the backlog"
+            assert queue.get_job_ids() == waiting + late_tasks, (
+                "Late arrivals must join the backlog"
+            )
             release.set()
 
             for worker in workers:
                 worker.join(WORKER_SHUTDOWN_TIMEOUT_SECONDS)
-                assert worker.exitcode == 0, "Worker failed or did not drain the backlog"
+                assert worker.exitcode == 0, (
+                    "Worker failed or did not drain the backlog"
+                )
 
         assert peak.value == BACKLOG_WORKERS and active.value == 0
         assert not queue.get_job_ids(), "Queue still has waiting jobs"
-        assert not queue.started_job_registry.get_job_ids(cleanup=False), "Queue still has active jobs"
+        assert not queue.started_job_registry.get_job_ids(cleanup=False), (
+            "Queue still has active jobs"
+        )
         for job, task_id in zip(jobs, initial_tasks + late_tasks, strict=True):
             assert queue.fetch_job(task_id).get_status() == JobStatus.FINISHED, task_id
             job.refresh_from_db()
             assert job.state == Job.State.COMPLETED, job.pk
-            assert job.captioning_attempts == (2 if job.pk == retry_job.pk else 1), job.pk
+            assert job.captioning_attempts == (2 if job.pk == retry_job.pk else 1), (
+                job.pk
+            )
             assert job.caption_location == job.relative_caption_path.as_posix(), job.pk
             output = (data_dir / job.caption_location).read_text()
             assert output.startswith("WEBVTT\n") and str(job.pk) in output, job.pk
-        print(f"RQ backlog drained {len(jobs)} jobs with {BACKLOG_WORKERS} workers, including late arrivals and a retry")
+        print(
+            f"RQ backlog drained {len(jobs)} jobs with {BACKLOG_WORKERS} workers, including late arrivals and a retry"
+        )
     finally:
         release.set()
         for worker in workers:
@@ -248,6 +276,8 @@ if __name__ == "__main__":
     jobs_root = Path(settings.SCRIBEAR_DATA_DIR) / "jobs"
     with tempfile.TemporaryDirectory(dir=jobs_root) as temp:
         data_dir = Path(temp)
-        with override_settings(SCRIBEAR_DATA_DIR=data_dir, ALLOWED_HOSTS=["testserver"]):
+        with override_settings(
+            SCRIBEAR_DATA_DIR=data_dir, ALLOWED_HOSTS=["testserver"]
+        ):
             check_worker(data_dir)
             check_backlog(data_dir)

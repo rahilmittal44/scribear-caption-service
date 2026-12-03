@@ -11,8 +11,10 @@ from captioning.webvtt import to_webvtt
 class CaptioningTests(unittest.TestCase):
     def test_short_and_variable_length(self):
         self.assertEqual(list(spans(1100, [])), [(0, 1100)])
-        self.assertEqual(list(spans(31000, [(11680, 11720)])),
-                         [(0, 11700), (11700, 23700), (23700, 31000)])
+        self.assertEqual(
+            list(spans(31000, [(11680, 11720)])),
+            [(0, 11700), (11700, 23700), (23700, 31000)],
+        )
 
     def test_long_silence_preserves_absolute_time(self):
         self.assertEqual(list(spans(6000, [(500, 3000)])), [(0, 520), (2980, 6000)])
@@ -31,7 +33,9 @@ class CaptioningTests(unittest.TestCase):
                 out.setparams((1, 2, 16000, 0, "NONE", ""))
                 out.writeframes(bytes(32000))
             with wave.open(str(cache / "audio.wav"), "rb") as audio:
-                with patch("captioning.lecture.timestamped_text", return_value="hello [T:99]") as api:
+                with patch(
+                    "captioning.lecture.timestamped_text", return_value="hello [T:99]"
+                ) as api:
                     first = caption_span(audio, 0, 100, cache, "dummy")
                     self.assertEqual(caption_span(audio, 0, 100, cache, "dummy"), first)
                     api.assert_called_once()
