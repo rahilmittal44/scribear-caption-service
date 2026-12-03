@@ -105,6 +105,17 @@ jobs:
         run: docker compose exec -T backend python - < backend/tests/container_smoke.py
       - name: Exercise caption jobs through Redis
         run: docker compose run --build --rm --no-deps -T caption-worker python - < backend/tests/caption_worker_smoke.py
+      - name: Drain caption jobs after restarting Redis
+        run: |
+          test_mount="$PWD/backend/tests:/smoke-tests:ro"
+          restart_probe() {
+            docker compose run --rm --no-deps -T -v "$test_mount" -e PYTHONPATH=/app \
+              caption-worker python /smoke-tests/redis_restart_smoke.py "$@"
+          }
+          fixture=$(restart_probe seed)
+          docker compose restart redis
+          docker compose up -d --no-recreate --wait --wait-timeout 30 redis
+          restart_probe drain "$fixture"
       - name: Recover a job after killing its worker container
         run: |
           test_mount="$PWD/backend/tests:/smoke-tests:ro"
