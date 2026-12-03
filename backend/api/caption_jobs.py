@@ -4,13 +4,12 @@ from fcntl import LOCK_EX, LOCK_NB, flock
 from pathlib import Path
 from uuid import UUID
 
+from captioning import caption_file
 from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
 from api.models import Job
-from captioning import caption_file
-
 
 CAPTION_FAILURE_MESSAGE = "Could not generate captions for this job."
 

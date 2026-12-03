@@ -3,7 +3,6 @@
 import html
 import re
 
-
 CENTISECONDS_PER_SECOND = 100
 # Granite reports only the last three digits of a word's end time.
 TIMESTAMP_PERIOD_CS = 10 * CENTISECONDS_PER_SECOND

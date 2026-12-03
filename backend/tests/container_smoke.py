@@ -1,9 +1,9 @@
 """Exercise the installed backend package, FFmpeg, and job volume with no API call."""
 
+import wave
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
-import wave
 
 from captioning import caption_file
 

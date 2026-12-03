@@ -3,15 +3,15 @@
 import base64
 import hashlib
 import http.client
-from http import HTTPStatus
 import io
 import json
 import os
-from pathlib import Path
 import re
 import subprocess
 import tempfile
 import wave
+from http import HTTPStatus
+from pathlib import Path
 
 from .webvtt import CENTISECONDS_PER_SECOND, to_webvtt
 
