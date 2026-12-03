@@ -41,6 +41,17 @@ Finishing a job frees a slot, and a retry can still retrieve an existing job.
 
 ## Backend captioning
 
+For a job in `QUEUED_CAPTIONING` with a local file already recorded in
+`media_location`, run the one-job caption command:
+
+```sh
+docker compose exec -T backend python manage.py caption_job <job_id>
+```
+
+The command writes `/data/jobs/<job_id>/<job_id>.vtt` and marks the job completed
+so the existing result endpoint can serve the file. Rerun the command to retry
+a job that failed during captioning. Media acquisition supplies the input file.
+
 Once acquired media is available, the job worker can call the synchronous
 captioning stage with local filesystem paths:
 

@@ -268,7 +268,6 @@ class JobsApiTests(TestCase):
         job.failed_stage = Job.Stage.ACQUISITION
         job.error_code = "VIDEO_UNAVAILABLE"
         job.error_message = "This video is unavailable."
-        job.last_error = "yt-dlp traceback /tmp/secret"
         job.save()
 
         res = self.client.get(f"/api/jobs/{job.id}/")

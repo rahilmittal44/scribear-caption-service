@@ -275,7 +275,7 @@ def job_detail(request, job_id):
 
 
 def _resolve_caption_path(job: Job) -> Path | None:
-    relative_path = Path("jobs") / str(job.id) / f"{job.id}.vtt"
+    relative_path = job.relative_caption_path
     if job.caption_location != relative_path.as_posix():
         return None
     data_root = Path(settings.SCRIBEAR_DATA_DIR).resolve()
