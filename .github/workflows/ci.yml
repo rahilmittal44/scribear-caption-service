@@ -9,6 +9,9 @@ on:
 permissions:
   contents: read
 
+env:
+  COVERAGE_VERSION: '7.10.7'
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
@@ -44,8 +47,23 @@ jobs:
         run: docker compose up --build --detach --wait --wait-timeout 90 web
       - name: Check for missing migrations
         run: docker compose exec -T backend python manage.py makemigrations --check --dry-run
-      - name: Test Django jobs API
-        run: docker compose exec -T backend python manage.py test api
+      - name: Test Django jobs API with branch coverage
+        run: |
+          docker compose exec -T backend python -m venv --system-site-packages /tmp/coverage-venv
+          docker compose exec -T backend /tmp/coverage-venv/bin/pip install "coverage==$COVERAGE_VERSION"
+          docker compose exec -T -e COVERAGE_FILE=/tmp/.coverage backend \
+            /tmp/coverage-venv/bin/python -m coverage run --branch --source=api \
+            manage.py test api
+          docker compose exec -T -e COVERAGE_FILE=/tmp/.coverage backend \
+            /tmp/coverage-venv/bin/python -m coverage report --show-missing \
+            --omit '*/migrations/*,*/test*.py' > "$RUNNER_TEMP/api-coverage.txt"
+          cat "$RUNNER_TEMP/api-coverage.txt"
+          {
+            echo '## Django API branch coverage'
+            echo '```text'
+            cat "$RUNNER_TEMP/api-coverage.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Check website and API
         run: |
           curl --fail --silent --show-error http://127.0.0.1:8080/ | grep -F '<title>ScribeAR</title>'
@@ -65,8 +83,22 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - name: Test captioning logic
-        run: PYTHONPATH=backend python3 -m unittest discover -s backend/tests
+      - name: Test captioning logic with branch coverage
+        run: |
+          python3 -m venv "$RUNNER_TEMP/coverage-venv"
+          coverage="$RUNNER_TEMP/coverage-venv/bin/coverage"
+          "$RUNNER_TEMP/coverage-venv/bin/pip" install "coverage==$COVERAGE_VERSION"
+          export COVERAGE_FILE="$RUNNER_TEMP/captioning.coverage"
+          PYTHONPATH=backend "$coverage" run --branch --source=captioning \
+            -m unittest discover -s backend/tests
+          "$coverage" report --show-missing > "$RUNNER_TEMP/captioning-coverage.txt"
+          cat "$RUNNER_TEMP/captioning-coverage.txt"
+          {
+            echo '## Captioning unit test branch coverage'
+            echo '```text'
+            cat "$RUNNER_TEMP/captioning-coverage.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Build backend and start dependencies
         run: docker compose up --build --detach --wait --wait-timeout 90 backend redis
       - name: Exercise captioning inside the backend container
