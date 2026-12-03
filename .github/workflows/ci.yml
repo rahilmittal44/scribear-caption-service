@@ -11,6 +11,10 @@ permissions:
 
 env:
   COVERAGE_VERSION: '7.10.7'
+  # Branch coverage minimums, set just below the baselines measured on main
+  # (API 81.80%, captioning 59.50%). Raise them when coverage improves.
+  API_COVERAGE_MIN_PERCENT: '81'
+  CAPTIONING_COVERAGE_MIN_PERCENT: '59'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
@@ -74,6 +78,9 @@ jobs:
             cat "$RUNNER_TEMP/api-coverage.txt"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+          docker compose exec -T -e COVERAGE_FILE=/tmp/.coverage backend \
+            /tmp/coverage-venv/bin/python -m coverage report --format=total \
+            --omit '*/migrations/*,*/test*.py' --fail-under "$API_COVERAGE_MIN_PERCENT"
       - name: Check website and API
         run: |
           curl --fail --silent --show-error http://127.0.0.1:8080/ | grep -F '<title>ScribeAR</title>'
@@ -111,6 +118,7 @@ jobs:
             cat "$RUNNER_TEMP/captioning-coverage.txt"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+          "$coverage" report --format=total --fail-under "$CAPTIONING_COVERAGE_MIN_PERCENT"
       - name: Build backend and start dependencies
         run: docker compose up --build --detach --wait --wait-timeout 90 backend redis
       - name: Exercise captioning inside the backend container
