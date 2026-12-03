@@ -72,6 +72,28 @@ finished VTT path after the file is written and raises on failure.
 To check the captioning pipeline inside a running container with a fixed Lumen
 response, run `docker compose exec -T backend python - < backend/tests/container_smoke.py`.
 
+
+### Caption queue
+
+Docker Compose starts Redis and one RQ caption worker. Once a job has local
+media and is in `QUEUED_CAPTIONING`, enqueue its job ID:
+
+```sh
+docker compose exec -T backend python manage.py enqueue_caption <job_id>
+```
+
+Each worker runs one lecture at a time. To run two locally:
+
+```sh
+docker compose up -d --scale caption-worker=2
+```
+
+PostgreSQL tracks the job state. Redis holds delivery and retry data. Workers
+share the local job volume and use an OS lock on each job directory. If a
+process dies, the OS releases the lock so a retry can resume. The caption queue
+allows one automatic retry. With an active worker, RQ maintenance can recover
+work left behind by a terminated worker container.
+
 ## GitHub Actions
 
 CI runs on pull requests and pushes to `main`. It builds and starts the Compose
