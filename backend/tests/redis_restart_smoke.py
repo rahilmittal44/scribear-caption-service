@@ -18,7 +18,8 @@ from rq.job import JobStatus
 QUEUED_JOB_COUNT = 4
 WORKER_COUNT = 2
 WORKER_SYNC_TIMEOUT_SECONDS = 20
-DRAIN_TIMEOUT_SECONDS = 60
+# Allow RQ's 60-second Redis listener poll to finish during shutdown.
+DRAIN_TIMEOUT_SECONDS = 90
 
 
 def seed(queue, data_dir, job_model):
