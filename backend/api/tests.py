@@ -39,6 +39,9 @@ class NormalizeYouTubeUrlTests(TestCase):
             "https://www.youtube.com/watch?v=too_short",
             "https://www.youtube.com/watch?v=dQw4w9WgXcQ%0A",
             "https://user:pass@www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://youtu.be/dQw4w9WgXcQ/extra",
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ&v=9bZkp7q19f0",
+            "https://www.youtube.com/channel/dQw4w9WgXcQ",
         ]
         for url in invalid_urls:
             with self.subTest(url=url):
@@ -169,6 +172,56 @@ class JobsApiTests(TestCase):
         self.assertEqual(bad_url.json()["error"]["code"], "INVALID_MEDIA_URL")
         self.assertEqual(Job.objects.count(), 0)
 
+    def test_rejects_malformed_json_bodies(self):
+        cases = {
+            b"\xff\xfe": "Request body must be valid JSON.",
+            b"{not json": "Request body must be valid JSON.",
+            b'["https://youtu.be/dQw4w9WgXcQ"]': "Request body must be a JSON object.",
+        }
+        for body, message in cases.items():
+            with self.subTest(body=body):
+                response = self.client.post(
+                    "/api/jobs/", data=body, content_type="application/json"
+                )
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(
+                    response.json(),
+                    {"error": {"code": "INVALID_JSON", "message": message}},
+                )
+        self.assertEqual(Job.objects.count(), 0)
+
+    def test_rejects_missing_media_url(self):
+        response = self.client.post(
+            "/api/jobs/", data={}, content_type="application/json"
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(
+            response.json()["error"],
+            {
+                "code": "INVALID_MEDIA_URL",
+                "message": "Enter a supported public YouTube video URL.",
+            },
+        )
+
+    def test_rejects_blank_or_oversized_idempotency_key(self):
+        too_long = "k" * (Job._meta.get_field("idempotency_key").max_length + 1)
+        for key in ("   ", too_long):
+            with self.subTest(key=key):
+                response = self._post_job(
+                    self.client, "https://youtu.be/dQw4w9WgXcQ", idempotency_key=key
+                )
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(
+                    response.json()["error"]["code"], "INVALID_IDEMPOTENCY_KEY"
+                )
+        self.assertEqual(Job.objects.count(), 0)
+
+    def test_jobs_collection_allows_only_get_and_post(self):
+        for method in ("head", "put", "delete"):
+            with self.subTest(method=method):
+                response = getattr(self.client, method)("/api/jobs/")
+                self.assertEqual(response.status_code, 405)
+
     def test_oversized_body_returns_json_413(self):
         response = self.client.post(
             "/api/jobs/",
@@ -257,6 +310,14 @@ class JobsApiTests(TestCase):
         self.assertEqual(with_bearer.status_code, 200)
         self.assertEqual(with_bearer.json()["job_id"], job_id)
 
+        # Malformed Authorization headers are rejected even on the owning session.
+        for header in (f"Token {token}", f"Bearer {token} extra", "Bearer"):
+            with self.subTest(header=header):
+                malformed = self.client.get(
+                    f"/api/jobs/{job_id}/", HTTP_AUTHORIZATION=header
+                )
+                self.assertEqual(malformed.status_code, 403)
+
         # Unknown job ID returns 404.
         missing = self.client.get(f"/api/jobs/{uuid.uuid4()}/")
         self.assertEqual(missing.status_code, 404)
@@ -319,6 +380,11 @@ class JobsApiTests(TestCase):
                     f'filename="{job_id}.vtt"', download["Content-Disposition"]
                 )
                 self.assertIn(b"WEBVTT", b"".join(download.streaming_content))
+                detail = anon.get(
+                    f"/api/jobs/{job_id}/", HTTP_AUTHORIZATION=f"Bearer {token}"
+                )
+                self.assertEqual(detail.json()["status"], "completed")
+                self.assertEqual(detail.json()["result_url"], f"/api/jobs/{job_id}/result/")
 
                 other_job_id = uuid.uuid4()
                 other_file = Path(tmpdir) / "jobs" / str(other_job_id) / f"{other_job_id}.vtt"

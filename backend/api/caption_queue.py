@@ -1,12 +1,11 @@
 import logging
-from pathlib import Path
 
 from django.conf import settings
-from django.db import close_old_connections, connections
+from django.db import close_old_connections, connections, transaction
 from redis import Redis
 from rq import Queue, Retry, get_current_job
 
-from .caption_jobs import caption_lock, mark_caption_failed, process_caption_job
+from .caption_jobs import caption_lock, process_caption_job
 from .models import Job
 
 CAPTION_QUEUE = "captioning"
@@ -32,7 +31,9 @@ def enqueue_caption(job_id):
 
 def run_caption_task(job_id):
     task = get_current_job()
-    return process_caption_job(job_id, from_queue=True, retry_pending=bool(task.retries_left))
+    return process_caption_job(
+        job_id, from_queue=True, retry_pending=bool(task.retries_left)
+    )
 
 
 def handle_caption_failure(task, connection, exc_type, exc_value, traceback):
@@ -54,26 +55,25 @@ def _record_terminal_failure(task):
         return
     close_old_connections()
     try:
-        job = Job.objects.filter(pk=task.args[0]).first()
-        if job is None:
+        job_id = task.args[0]
+        job_dir = Job.directory_for(job_id)
+        if job_dir is None:
+            _fail_if_captioning(job_id)
             return
-        jobs = Job.objects.filter(
-            pk=job.pk,
-            state__in=(
-                Job.State.QUEUED_CAPTIONING,
-                Job.State.CAPTIONING,
-                Job.State.RETRY_WAIT_CAPTIONING,
-            ),
-        )
-        data_dir = Path(settings.SCRIBEAR_DATA_DIR).resolve()
-        job_dir = data_dir / job.relative_job_dir
-        if job_dir.resolve() != job_dir or not job_dir.is_dir():
-            mark_caption_failed(jobs)
-            return
-
         # Failure may be observed after another worker has taken over.
         with caption_lock(job_dir) as acquired:
             if acquired:
-                mark_caption_failed(jobs)
+                _fail_if_captioning(job_id)
     finally:
         connections.close_all()
+
+
+def _fail_if_captioning(job_id):
+    with transaction.atomic():
+        job = (
+            Job.objects.select_for_update()
+            .filter(pk=job_id, state__in=Job.CAPTIONING_STATES)
+            .first()
+        )
+        if job is not None:
+            job.fail_captioning()
