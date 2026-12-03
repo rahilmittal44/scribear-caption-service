@@ -44,9 +44,8 @@ class NormalizeYouTubeUrlTests(TestCase):
             "https://www.youtube.com/channel/dQw4w9WgXcQ",
         ]
         for url in invalid_urls:
-            with self.subTest(url=url):
-                with self.assertRaises(InvalidMediaUrlError):
-                    normalize_youtube_url(url)
+            with self.subTest(url=url), self.assertRaises(InvalidMediaUrlError):
+                normalize_youtube_url(url)
 
 
 class JobsApiTests(TestCase):
@@ -349,67 +348,65 @@ class JobsApiTests(TestCase):
         )
 
     def test_result_download_requires_completed_and_safe_path(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            with override_settings(SCRIBEAR_DATA_DIR=Path(tmpdir)):
-                create_res = self._post_job(self.client, "https://youtu.be/dQw4w9WgXcQ")
-                job_id = create_res.json()["job_id"]
-                token = create_res.json()["tracking_url"].split("#token=", 1)[1]
+        with (
+            tempfile.TemporaryDirectory() as tmpdir,
+            override_settings(SCRIBEAR_DATA_DIR=Path(tmpdir)),
+        ):
+            create_res = self._post_job(self.client, "https://youtu.be/dQw4w9WgXcQ")
+            job_id = create_res.json()["job_id"]
+            token = create_res.json()["tracking_url"].split("#token=", 1)[1]
 
-                # Queued job returns 409.
-                not_ready = self.client.get(f"/api/jobs/{job_id}/result/")
-                self.assertEqual(not_ready.status_code, 409)
+            # Queued job returns 409.
+            not_ready = self.client.get(f"/api/jobs/{job_id}/result/")
+            self.assertEqual(not_ready.status_code, 409)
 
-                job = Job.objects.get(id=job_id)
-                vtt_dir = Path(tmpdir) / "jobs" / str(job.id)
-                vtt_dir.mkdir(parents=True, exist_ok=True)
-                vtt_file = vtt_dir / f"{job.id}.vtt"
-                vtt_file.write_text("WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHi\n")
+            job = Job.objects.get(id=job_id)
+            vtt_dir = Path(tmpdir) / "jobs" / str(job.id)
+            vtt_dir.mkdir(parents=True, exist_ok=True)
+            vtt_file = vtt_dir / f"{job.id}.vtt"
+            vtt_file.write_text("WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHi\n")
 
-                job.state = Job.State.COMPLETED
-                job.caption_location = f"jobs/{job.id}/{job.id}.vtt"
+            job.state = Job.State.COMPLETED
+            job.caption_location = f"jobs/{job.id}/{job.id}.vtt"
+            job.save()
+
+            anon = Client()
+            download = anon.get(
+                f"/api/jobs/{job_id}/result/",
+                HTTP_AUTHORIZATION=f"Bearer {token}",
+            )
+            self.assertEqual(download.status_code, 200)
+            self.assertEqual(download["Content-Type"], "text/vtt; charset=utf-8")
+            self.assertIn(f'filename="{job_id}.vtt"', download["Content-Disposition"])
+            self.assertIn(b"WEBVTT", b"".join(download.streaming_content))
+            detail = anon.get(
+                f"/api/jobs/{job_id}/", HTTP_AUTHORIZATION=f"Bearer {token}"
+            )
+            self.assertEqual(detail.json()["status"], "completed")
+            self.assertEqual(detail.json()["result_url"], f"/api/jobs/{job_id}/result/")
+
+            other_job_id = uuid.uuid4()
+            other_file = (
+                Path(tmpdir) / "jobs" / str(other_job_id) / f"{other_job_id}.vtt"
+            )
+            other_file.parent.mkdir()
+            other_file.write_text("WEBVTT\n")
+            for bad_path in (
+                "../../etc/passwd",
+                str(vtt_file),
+                other_file.relative_to(tmpdir).as_posix(),
+            ):
+                job.caption_location = bad_path
                 job.save()
-
-                anon = Client()
-                download = anon.get(
-                    f"/api/jobs/{job_id}/result/",
-                    HTTP_AUTHORIZATION=f"Bearer {token}",
-                )
-                self.assertEqual(download.status_code, 200)
-                self.assertEqual(download["Content-Type"], "text/vtt; charset=utf-8")
-                self.assertIn(
-                    f'filename="{job_id}.vtt"', download["Content-Disposition"]
-                )
-                self.assertIn(b"WEBVTT", b"".join(download.streaming_content))
-                detail = anon.get(
-                    f"/api/jobs/{job_id}/", HTTP_AUTHORIZATION=f"Bearer {token}"
-                )
-                self.assertEqual(detail.json()["status"], "completed")
-                self.assertEqual(
-                    detail.json()["result_url"], f"/api/jobs/{job_id}/result/"
-                )
-
-                other_job_id = uuid.uuid4()
-                other_file = (
-                    Path(tmpdir) / "jobs" / str(other_job_id) / f"{other_job_id}.vtt"
-                )
-                other_file.parent.mkdir()
-                other_file.write_text("WEBVTT\n")
-                for bad_path in (
-                    "../../etc/passwd",
-                    str(vtt_file),
-                    other_file.relative_to(tmpdir).as_posix(),
-                ):
-                    job.caption_location = bad_path
-                    job.save()
-                    blocked = self.client.get(f"/api/jobs/{job_id}/result/")
-                    self.assertEqual(blocked.status_code, 409)
-
-                job.caption_location = vtt_file.relative_to(tmpdir).as_posix()
-                job.save()
-                vtt_file.unlink()
-                vtt_file.symlink_to(other_file)
                 blocked = self.client.get(f"/api/jobs/{job_id}/result/")
                 self.assertEqual(blocked.status_code, 409)
+
+            job.caption_location = vtt_file.relative_to(tmpdir).as_posix()
+            job.save()
+            vtt_file.unlink()
+            vtt_file.symlink_to(other_file)
+            blocked = self.client.get(f"/api/jobs/{job_id}/result/")
+            self.assertEqual(blocked.status_code, 409)
 
     @override_settings(SCRIBEAR_MAX_UNFINISHED_JOBS_PER_SESSION=2)
     def test_unfinished_job_limit_and_slot_release(self):
