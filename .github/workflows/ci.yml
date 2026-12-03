@@ -11,6 +11,7 @@ permissions:
 
 env:
   COVERAGE_VERSION: '7.10.7'
+  UV_VERSION: '0.13.12'
   # Branch-only coverage minimums (covered branches / all branches), set just
   # below the baselines measured on main. Raise them when coverage improves.
   # Coverage.py's own total mixes lines and branches, so it is reported but
@@ -44,6 +45,21 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/pre-commit-venv"
           "$RUNNER_TEMP/pre-commit-venv/bin/pip" install pre-commit==4.7.0
           "$RUNNER_TEMP/pre-commit-venv/bin/pre-commit" run --all-files --show-diff-on-failure
+      - name: Check pinned Python requirements are complete
+        run: |
+          python3 -m venv "$RUNNER_TEMP/uv-venv"
+          "$RUNNER_TEMP/uv-venv/bin/pip" install "uv==$UV_VERSION"
+          # Recompile from requirements.in, keeping the committed pins, and
+          # fail if anything is missing or stale.
+          expected="$RUNNER_TEMP/requirements.txt"
+          cp backend/requirements.txt "$expected"
+          "$RUNNER_TEMP/uv-venv/bin/uv" pip compile backend/requirements.in \
+            --python-version "$(cat backend/.python-version)" --python-platform linux \
+            --no-header --no-annotate --no-strip-extras --quiet -o "$expected"
+          if ! diff -u <(grep -v '^#' backend/requirements.txt) <(grep -v '^#' "$expected"); then
+            echo "::error file=backend/requirements.txt::Pins don't match requirements.in. Run the compile command in the README and commit the result."
+            exit 1
+          fi
       - name: Check GitHub Actions workflows
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7
       - name: Scan git history for secrets
