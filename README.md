@@ -8,21 +8,28 @@ From a fresh checkout, install Docker with Compose v2 and run the following
 from the repository root:
 
 ```sh
+cp -n .env.example .env
 docker compose up --build --detach --wait
 curl --fail http://127.0.0.1:8080/api/health/
 ```
 
-The website and automated tests can run without a Lumen key. To run live
-captioning, copy `.env.example` to `.env` and set `LUMEN_API_KEY` before starting
-the stack.
+Compose refuses to start until `DJANGO_SECRET_KEY` and `POSTGRES_PASSWORD`
+are set. The example values work for local development and CI. The website and
+automated tests can run without a Lumen key. To run live captioning, set
+`LUMEN_API_KEY` in `.env` before starting the stack.
 
 Open http://127.0.0.1:8080 for the website. Nginx serves the static frontend and
 proxies same-origin API calls to Django. The health endpoint checks PostgreSQL.
 Set `SCRIBEAR_PORT` in your shell or an untracked `.env` file to change the port.
 
 Stop the stack with `docker compose down`. The named volume keeps PostgreSQL data.
-The Compose defaults are for local development and CI. Configure credentials,
-allowed hosts, and HTTPS before deploying to the VM.
+The example values in `.env.example` are public and only for local
+development and CI. Before deploying to the VM, set unique secrets in that
+machine's `.env`, for example with
+`python3 -c "import secrets; print(secrets.token_urlsafe(50))"`, and configure
+allowed hosts and HTTPS. Changing `DJANGO_SECRET_KEY` signs users out and
+invalidates existing tracking links. Changing `POSTGRES_PASSWORD` after the
+database volume exists requires updating the password inside PostgreSQL too.
 
 ## Submitting jobs
 

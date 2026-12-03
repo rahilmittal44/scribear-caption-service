@@ -63,8 +63,14 @@ class CaptionJobTests(TestCase):
 
     def test_captioning_failure_can_be_retried(self):
         self.caption.side_effect = RuntimeError("provider details")
-        with self.assertRaisesMessage(CommandError, "Could not generate captions for this job."):
+        with (
+            self.assertLogs("api.caption_jobs", level="ERROR") as logs,
+            self.assertRaisesMessage(CommandError, "Could not generate captions for this job."),
+        ):
             self.run_command()
+        # Operators get the provider error in the log; the job keeps a generic one.
+        self.assertIn(str(self.job.id), logs.output[0])
+        self.assertIn("provider details", logs.output[0])
         self.job.refresh_from_db()
         self.assertEqual(self.job.state, Job.State.FAILED)
         self.assertEqual(self.job.failed_stage, Job.Stage.CAPTIONING)

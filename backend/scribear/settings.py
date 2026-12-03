@@ -62,3 +62,24 @@ SCRIBEAR_RECENT_JOBS_LIMIT = int(
 )
 
 SCRIBEAR_REDIS_URL = os.environ.get("SCRIBEAR_REDIS_URL", "redis://redis:6379/0")
+
+# Send logs to stderr so `docker compose logs` shows them. Users only see the
+# short error stored on the job; operators see the full failure here.
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "formatters": {
+        "plain": {"format": "%(asctime)s %(levelname)s %(name)s: %(message)s"},
+    },
+    "handlers": {
+        "console": {"class": "logging.StreamHandler", "formatter": "plain"},
+    },
+    # RQ and Django keep their own handlers; configure only this project's code.
+    "loggers": {
+        "api": {
+            "handlers": ["console"],
+            "level": os.environ.get("SCRIBEAR_LOG_LEVEL", "INFO"),
+            "propagate": False,
+        },
+    },
+}

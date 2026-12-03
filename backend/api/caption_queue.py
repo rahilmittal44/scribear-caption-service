@@ -1,3 +1,4 @@
+import logging
 from pathlib import Path
 
 from django.conf import settings
@@ -11,6 +12,8 @@ from .models import Job
 CAPTION_QUEUE = "captioning"
 CAPTION_JOB_TIMEOUT_SECONDS = 60 * 60
 CAPTION_JOB_RETRIES = 1
+
+logger = logging.getLogger(__name__)
 
 
 def caption_queue():
@@ -37,6 +40,12 @@ def handle_caption_failure(task, connection, exc_type, exc_value, traceback):
 
 
 def handle_caption_process_exit(task, pid, status, resource_usage):
+    logger.error(
+        "Caption worker process %s exited with status %s during task %s",
+        pid,
+        status,
+        task.id,
+    )
     _record_terminal_failure(task)
 
 
