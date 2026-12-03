@@ -20,8 +20,9 @@ EXPECTED_VTT = "WEBVTT\n\n00:00:00.000 --> 00:00:00.800\nhello\n"
 SAMPLE_RATE_HZ = 16_000
 PCM_SAMPLE_BYTES = 2
 WORKER_WAIT_SECONDS = 15
-# Allow RQ's 60-second Redis listener poll to finish during shutdown.
-BACKLOG_DRAIN_TIMEOUT_SECONDS = 90
+# A burst worker exits only after RQ's Redis listener thread stops, which can
+# take one full 60-second poll. Wait longer than that for any worker exit.
+WORKER_SHUTDOWN_TIMEOUT_SECONDS = 90
 BACKLOG_WORKERS = 2
 INITIAL_BACKLOG_JOBS = 20
 LATE_ARRIVAL_JOBS = 5
@@ -55,7 +56,10 @@ def check_duplicate_delivery(job):
 
     def transcription(audio, key):
         started.set()
-        assert release.wait(WORKER_WAIT_SECONDS), "First worker never received its release signal"
+        # Hold the job until the duplicate worker has fully exited.
+        assert release.wait(WORKER_SHUTDOWN_TIMEOUT_SECONDS), (
+            "First worker never received its release signal"
+        )
         return "hello [T:80]"
 
     enqueue(job)
@@ -71,7 +75,7 @@ def check_duplicate_delivery(job):
             first.start()
             assert started.wait(WORKER_WAIT_SECONDS), "First worker never reached transcription"
             second.start()
-            second.join(WORKER_WAIT_SECONDS)
+            second.join(WORKER_SHUTDOWN_TIMEOUT_SECONDS)
             assert second.exitcode == 0, "Duplicate worker did not finish while the first was active"
             duplicate = caption_queue().fetch_job(duplicate_id)
             assert duplicate.get_status() == JobStatus.FINISHED
@@ -79,7 +83,7 @@ def check_duplicate_delivery(job):
             assert job.state == job.State.CAPTIONING
             assert job.captioning_attempts == 1
             release.set()
-            first.join(WORKER_WAIT_SECONDS)
+            first.join(WORKER_SHUTDOWN_TIMEOUT_SECONDS)
             assert first.exitcode == 0
         finally:
             release.set()
@@ -214,7 +218,7 @@ def check_backlog(data_dir):
             release.set()
 
             for worker in workers:
-                worker.join(BACKLOG_DRAIN_TIMEOUT_SECONDS)
+                worker.join(WORKER_SHUTDOWN_TIMEOUT_SECONDS)
                 assert worker.exitcode == 0, "Worker failed or did not drain the backlog"
 
         assert peak.value == BACKLOG_WORKERS and active.value == 0
