@@ -1,4 +1,5 @@
 import uuid
+from pathlib import Path
 
 from django.db import models
 
@@ -51,7 +52,6 @@ class Job(models.Model):
 
     media_location = models.TextField(null=True, blank=True)
     caption_location = models.TextField(null=True, blank=True)
-    external_execution_id = models.CharField(max_length=128, null=True, blank=True)
 
     failed_stage = models.CharField(
         max_length=16,
@@ -61,7 +61,6 @@ class Job(models.Model):
     )
     error_code = models.CharField(max_length=64, null=True, blank=True)
     error_message = models.TextField(null=True, blank=True)
-    last_error = models.TextField(null=True, blank=True)
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -98,6 +97,15 @@ class Job(models.Model):
                 name="idx_jobs_state_created",
             ),
         ]
+
+    @property
+    def relative_job_dir(self) -> Path:
+        return Path("jobs") / str(self.id)
+
+    @property
+    def relative_caption_path(self) -> Path:
+        # Use the submission ID as the VTT filename for both writing and downloading.
+        return self.relative_job_dir / f"{self.id}.vtt"
 
     @property
     def public_status(self) -> str:
