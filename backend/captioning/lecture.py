@@ -28,8 +28,10 @@ FFMPEG_ERROR_TAIL_CHARS = 1200
 GREEDY_TEMPERATURE = 0
 
 MODEL = "granite-speech-4.1-2b-plus"
-PROMPT = ("<|audio|> Timestamps: Transcribe the speech. After each word, add a timestamp "
-          "tag showing the end time in centiseconds, e.g. hello [T:45] world [T:82]")
+PROMPT = (
+    "<|audio|> Timestamps: Transcribe the speech. After each word, add a timestamp "
+    "tag showing the end time in centiseconds, e.g. hello [T:45] world [T:82]"
+)
 
 
 # All boundaries use integer centiseconds on the original audio timeline.
@@ -56,8 +58,10 @@ def spans(total, silences):
         while start < stop:
             end = min(start + MAX_CHUNK_CS, stop)
             if end < stop:
-                end = max((p for p in pauses if end - PAUSE_WINDOW_CS <= p <= end),
-                          default=end)
+                end = max(
+                    (p for p in pauses if end - PAUSE_WINDOW_CS <= p <= end),
+                    default=end,
+                )
             yield start, end
             start = end
         start = max(stop, right - SILENCE_PADDING_CS)
@@ -65,23 +69,49 @@ def spans(total, silences):
 
 def timestamped_text(audio, key):
     payload = {
-        "model": MODEL, "temperature": GREEDY_TEMPERATURE, "max_tokens": LUMEN_MAX_OUTPUT_TOKENS,
-        "messages": [{"role": "user", "content": [
-            {"type": "text", "text": PROMPT},
-            {"type": "input_audio", "input_audio": {
-                "data": base64.b64encode(audio).decode(), "format": "wav"}},
-        ]}],
+        "model": MODEL,
+        "temperature": GREEDY_TEMPERATURE,
+        "max_tokens": LUMEN_MAX_OUTPUT_TOKENS,
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": PROMPT},
+                    {
+                        "type": "input_audio",
+                        "input_audio": {
+                            "data": base64.b64encode(audio).decode(),
+                            "format": "wav",
+                        },
+                    },
+                ],
+            }
+        ],
     }
-    conn = http.client.HTTPSConnection("lumen.ncsa.illinois.edu", timeout=LUMEN_TIMEOUT_SECONDS)
+    conn = http.client.HTTPSConnection(
+        "lumen.ncsa.illinois.edu", timeout=LUMEN_TIMEOUT_SECONDS
+    )
     try:
-        conn.request("POST", "/v1/chat/completions", json.dumps(payload), {
-            "Authorization": "Bearer " + key, "Content-Type": "application/json"})
+        conn.request(
+            "POST",
+            "/v1/chat/completions",
+            json.dumps(payload),
+            {"Authorization": "Bearer " + key, "Content-Type": "application/json"},
+        )
         response = conn.getresponse()
         body = response.read()
         if response.status != HTTPStatus.OK:
             message = body.decode(errors="replace")[:HTTP_ERROR_EXCERPT_CHARS]
-            if response.status in (HTTPStatus.BAD_REQUEST, HTTPStatus.REQUEST_ENTITY_TOO_LARGE) and (
-                response.status == HTTPStatus.REQUEST_ENTITY_TOO_LARGE or re.search("context length|context window|maximum context|too many tokens", message, re.I)
+            if response.status in (
+                HTTPStatus.BAD_REQUEST,
+                HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+            ) and (
+                response.status == HTTPStatus.REQUEST_ENTITY_TOO_LARGE
+                or re.search(
+                    "context length|context window|maximum context|too many tokens",
+                    message,
+                    re.I,
+                )
             ):
                 raise OverflowError("Chunk exceeds Lumen's request capacity")
             raise RuntimeError(f"Lumen HTTP {response.status}: {message}")
@@ -102,7 +132,9 @@ def timestamped_text(audio, key):
 
 
 def atomic_save(path, text):
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False, mode="w", encoding="utf-8") as f:
+    with tempfile.NamedTemporaryFile(
+        dir=path.parent, delete=False, mode="w", encoding="utf-8"
+    ) as f:
         f.write(text)
     os.replace(f.name, path)
 
@@ -134,18 +166,24 @@ def caption_span(wav, start, end, cache, key):
             raise ValueError("Invalid cached chunk boundary")
         if not cached:
             atomic_save(saved, json.dumps(entry))
-        return caption_span(wav, start, mid, cache, key) + caption_span(wav, mid, end, cache, key)
+        return caption_span(wav, start, mid, cache, key) + caption_span(
+            wav, mid, end, cache, key
+        )
     text = entry["text"]
     if re.fullmatch(r"(?:\s*_\s*\[T:\d{1,3}\]\s*)+", text):
         cues = ""
     else:
-        cues = to_webvtt(text, offset_cs=start, duration_cs=end-start).removeprefix("WEBVTT\n\n")
+        cues = to_webvtt(text, offset_cs=start, duration_cs=end - start).removeprefix(
+            "WEBVTT\n\n"
+        )
     if not cached:
         atomic_save(saved, json.dumps(entry))
     return [cues] if cues else []
 
 
-def caption_file(audio: Path, output: Path, *, key: str | None = None, ffmpeg="ffmpeg") -> Path:
+def caption_file(
+    audio: Path, output: Path, *, key: str | None = None, ffmpeg="ffmpeg"
+) -> Path:
     """Transcribe a recording and atomically publish its WebVTT file.
 
     The job worker supplies output as job_dir / f"{job_id}.vtt", using the
@@ -162,14 +200,35 @@ def caption_file(audio: Path, output: Path, *, key: str | None = None, ffmpeg="f
     cache.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         decoded = Path(tmp) / "audio.wav"
-        result = subprocess.run([ffmpeg, "-nostdin", "-hide_banner", "-nostats",
-            "-i", str(audio), "-vn", "-ac", str(MONO_CHANNELS), "-ar", str(SAMPLE_RATE_HZ),
-            "-af", f"silencedetect=n={SILENCE_THRESHOLD_DB}dB:d={MIN_SILENCE_SECONDS}", "-c:a", "pcm_s16le", str(decoded)],
-            capture_output=True, text=True)
+        result = subprocess.run(
+            [
+                ffmpeg,
+                "-nostdin",
+                "-hide_banner",
+                "-nostats",
+                "-i",
+                str(audio),
+                "-vn",
+                "-ac",
+                str(MONO_CHANNELS),
+                "-ar",
+                str(SAMPLE_RATE_HZ),
+                "-af",
+                f"silencedetect=n={SILENCE_THRESHOLD_DB}dB:d={MIN_SILENCE_SECONDS}",
+                "-c:a",
+                "pcm_s16le",
+                str(decoded),
+            ],
+            capture_output=True,
+            text=True,
+        )
         if result.returncode:
             raise RuntimeError(result.stderr[-FFMPEG_ERROR_TAIL_CHARS:])
         silences = [
-            (max(0, round((float(end) - float(duration)) * CENTISECONDS_PER_SECOND)), round(float(end) * CENTISECONDS_PER_SECOND))
+            (
+                max(0, round((float(end) - float(duration)) * CENTISECONDS_PER_SECOND)),
+                round(float(end) * CENTISECONDS_PER_SECOND),
+            )
             for end, duration in re.findall(
                 r"silence_end: ([\d.]+) \| silence_duration: ([\d.]+)", result.stderr
             )

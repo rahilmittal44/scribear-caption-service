@@ -54,7 +54,9 @@ class JobsApiTests(TestCase):
         self._start_session(self.client)
 
     def _start_session(self, client: Client):
-        response = client.post("/api/session/", data={}, content_type="application/json")
+        response = client.post(
+            "/api/session/", data={}, content_type="application/json"
+        )
         self.assertEqual(response.status_code, 204)
         return response
 
@@ -89,9 +91,7 @@ class JobsApiTests(TestCase):
 
         job_id = payload["job_id"]
         job = Job.objects.get(id=job_id)
-        self.assertEqual(
-            job.media_url, "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
-        )
+        self.assertEqual(job.media_url, "https://www.youtube.com/watch?v=dQw4w9WgXcQ")
         self.assertEqual(job.state, Job.State.QUEUED_ACQUISITION)
 
     def test_submission_requires_django_csrf_token(self):
@@ -123,7 +123,9 @@ class JobsApiTests(TestCase):
             with self.subTest(cookie=cookie):
                 if cookie is not None:
                     browser.cookies[settings.SESSION_COOKIE_NAME] = cookie
-                response = self._post_job(browser, "https://youtu.be/dQw4w9WgXcQ", "submit-1")
+                response = self._post_job(
+                    browser, "https://youtu.be/dQw4w9WgXcQ", "submit-1"
+                )
                 self.assertEqual(response.status_code, 400)
                 self.assertEqual(response.json()["error"]["code"], "SESSION_REQUIRED")
                 self.assertEqual(Job.objects.count(), 0)
@@ -349,9 +351,7 @@ class JobsApiTests(TestCase):
     def test_result_download_requires_completed_and_safe_path(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             with override_settings(SCRIBEAR_DATA_DIR=Path(tmpdir)):
-                create_res = self._post_job(
-                    self.client, "https://youtu.be/dQw4w9WgXcQ"
-                )
+                create_res = self._post_job(self.client, "https://youtu.be/dQw4w9WgXcQ")
                 job_id = create_res.json()["job_id"]
                 token = create_res.json()["tracking_url"].split("#token=", 1)[1]
 
@@ -384,10 +384,14 @@ class JobsApiTests(TestCase):
                     f"/api/jobs/{job_id}/", HTTP_AUTHORIZATION=f"Bearer {token}"
                 )
                 self.assertEqual(detail.json()["status"], "completed")
-                self.assertEqual(detail.json()["result_url"], f"/api/jobs/{job_id}/result/")
+                self.assertEqual(
+                    detail.json()["result_url"], f"/api/jobs/{job_id}/result/"
+                )
 
                 other_job_id = uuid.uuid4()
-                other_file = Path(tmpdir) / "jobs" / str(other_job_id) / f"{other_job_id}.vtt"
+                other_file = (
+                    Path(tmpdir) / "jobs" / str(other_job_id) / f"{other_job_id}.vtt"
+                )
                 other_file.parent.mkdir()
                 other_file.write_text("WEBVTT\n")
                 for bad_path in (
@@ -430,5 +434,7 @@ class JobsApiTests(TestCase):
         for _ in range(11):
             response = self._post_job(self.client, "https://youtu.be/dQw4w9WgXcQ")
             self.assertEqual(response.status_code, 202)
-            Job.objects.filter(id=response.json()["job_id"]).update(state=Job.State.COMPLETED)
+            Job.objects.filter(id=response.json()["job_id"]).update(
+                state=Job.State.COMPLETED
+            )
         self.assertEqual(Job.objects.count(), 11)

@@ -39,9 +39,7 @@ DATABASES = {
 # Caption and media files live under /data/jobs/<job_id>/; DB paths are relative to /data.
 SCRIBEAR_DATA_DIR = Path(os.environ.get("SCRIBEAR_DATA_DIR", "/data"))
 SESSION_ENGINE = "django.contrib.sessions.backends.signed_cookies"
-SESSION_COOKIE_NAME = os.environ.get(
-    "SCRIBEAR_SESSION_COOKIE_NAME", "scribear_session"
-)
+SESSION_COOKIE_NAME = os.environ.get("SCRIBEAR_SESSION_COOKIE_NAME", "scribear_session")
 SESSION_COOKIE_AGE = int(
     os.environ.get(
         "SCRIBEAR_SESSION_COOKIE_MAX_AGE",

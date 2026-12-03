@@ -26,7 +26,7 @@ def to_webvtt(transcript, *, offset_cs=0, duration_cs=None):
     words = []
     previous_end = cue_start = speech_end = position = 0
     for match in re.finditer(r"\[T:(\d{1,3})\]", transcript):
-        word = transcript[position:match.start()].strip()
+        word = transcript[position : match.start()].strip()
         if not word or "[T:" in word:
             raise ValueError("Expected transcript text before each timestamp")
         position = match.end()
@@ -38,10 +38,16 @@ def to_webvtt(transcript, *, offset_cs=0, duration_cs=None):
             raise ValueError("Timestamp exceeds audio duration")
 
         if word != "_":
-            if words and (end - cue_start > MAX_CUE_CS or
-                          (previous_end - speech_end >= PHRASE_PAUSE_CS and
-                           len(words) >= MIN_WORDS_BEFORE_PAUSE_BREAK)):
-                blocks.append(_cue(offset_cs + cue_start, offset_cs + speech_end, words))
+            if words and (
+                end - cue_start > MAX_CUE_CS
+                or (
+                    previous_end - speech_end >= PHRASE_PAUSE_CS
+                    and len(words) >= MIN_WORDS_BEFORE_PAUSE_BREAK
+                )
+            ):
+                blocks.append(
+                    _cue(offset_cs + cue_start, offset_cs + speech_end, words)
+                )
                 words = []
             if not words:
                 cue_start = previous_end

@@ -52,7 +52,9 @@ class CaptionJobTests(TestCase):
         self.caption.assert_called_once_with(self.media, self.output)
         self.assertEqual(self.job.state, Job.State.COMPLETED)
         self.assertEqual(self.job.captioning_attempts, 1)
-        self.assertEqual(self.job.caption_location, self.output.relative_to(self.data_dir).as_posix())
+        self.assertEqual(
+            self.job.caption_location, self.output.relative_to(self.data_dir).as_posix()
+        )
         self.assertIsNotNone(self.job.finished_at)
         response = self.client.get(
             reverse("job-result", args=[self.job.id]),
@@ -65,7 +67,9 @@ class CaptionJobTests(TestCase):
         self.caption.side_effect = RuntimeError("provider details")
         with (
             self.assertLogs("api.caption_jobs", level="ERROR") as logs,
-            self.assertRaisesMessage(CommandError, "Could not generate captions for this job."),
+            self.assertRaisesMessage(
+                CommandError, "Could not generate captions for this job."
+            ),
         ):
             self.run_command()
         # Operators get the provider error in the log; the job keeps a generic one.
@@ -75,7 +79,9 @@ class CaptionJobTests(TestCase):
         self.assertEqual(self.job.state, Job.State.FAILED)
         self.assertEqual(self.job.failed_stage, Job.Stage.CAPTIONING)
         self.assertEqual(self.job.error_code, "CAPTIONING_FAILED")
-        self.assertEqual(self.job.error_message, "Could not generate captions for this job.")
+        self.assertEqual(
+            self.job.error_message, "Could not generate captions for this job."
+        )
         self.assertIsNone(self.job.caption_location)
         self.assertIsNotNone(self.job.finished_at)
 
@@ -99,7 +105,9 @@ class CaptionJobTests(TestCase):
         self.media.unlink()
         self.media.symlink_to(other_media)
 
-        with self.assertRaisesMessage(CommandError, "Job must point to an existing media file"):
+        with self.assertRaisesMessage(
+            CommandError, "Job must point to an existing media file"
+        ):
             self.run_command()
         self.job.refresh_from_db()
         self.assertEqual(self.job.state, Job.State.QUEUED_CAPTIONING)

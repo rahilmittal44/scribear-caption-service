@@ -4,18 +4,17 @@ from django.db import migrations
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('api', '0002_remove_tracking_token_hash'),
+        ("api", "0002_remove_tracking_token_hash"),
     ]
 
     operations = [
         migrations.RemoveField(
-            model_name='job',
-            name='external_execution_id',
+            model_name="job",
+            name="external_execution_id",
         ),
         migrations.RemoveField(
-            model_name='job',
-            name='last_error',
+            model_name="job",
+            name="last_error",
         ),
     ]

@@ -49,7 +49,9 @@ def run(action, job_id, task_id):
     marker = data_dir / job.relative_job_dir / "waiting-at-transcription"
 
     if action == "wait-started":
-        wait_for(marker.is_file, START_WAIT_SECONDS, "Worker never reached transcription")
+        wait_for(
+            marker.is_file, START_WAIT_SECONDS, "Worker never reached transcription"
+        )
         job.refresh_from_db()
         assert job.state == Job.State.CAPTIONING and job.captioning_attempts == 1
         assert task_id in registry.get_job_ids(cleanup=False)
@@ -64,7 +66,9 @@ def run(action, job_id, task_id):
             "RQ heartbeat did not expire after the container was killed",
         )
         assert queue.fetch_job(task_id).get_status() == JobStatus.STARTED
-        print(f"Abandoned execution became eligible for cleanup after {monotonic() - start:.1f}s")
+        print(
+            f"Abandoned execution became eligible for cleanup after {monotonic() - start:.1f}s"
+        )
         return
 
     def transcription(audio, key):
@@ -92,16 +96,25 @@ def run(action, job_id, task_id):
     assert list(vtt.parent.glob("*.vtt")) == [vtt]
     assert vtt.read_text() == EXPECTED_VTT
 
-    client = Client(headers={"Host": "localhost", "Authorization": f"Bearer {sign_tracking_token(job.pk)}"})
+    client = Client(
+        headers={
+            "Host": "localhost",
+            "Authorization": f"Bearer {sign_tracking_token(job.pk)}",
+        }
+    )
     response = client.get(reverse("job-result", args=[job.pk]))
     assert response.status_code == 200
     assert b"".join(response.streaming_content) == EXPECTED_VTT.encode()
-    print("Replacement worker recovered the abandoned task and published one downloadable VTT")
+    print(
+        "Replacement worker recovered the abandoned task and published one downloadable VTT"
+    )
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("seed", "park", "wait-started", "wait-expired", "recover"))
+    parser.add_argument(
+        "action", choices=("seed", "park", "wait-started", "wait-expired", "recover")
+    )
     parser.add_argument("job_id", nargs="?")
     parser.add_argument("task_id", nargs="?")
     args = parser.parse_args()
