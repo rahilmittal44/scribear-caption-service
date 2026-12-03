@@ -5,7 +5,11 @@
 - ScribeAR turns public YouTube videos into downloadable WebVTT captions.
 - Django jobs code owns submission and job status. Acquisition writes local
   media. The captioning package takes local media, calls Lumen, and writes VTT.
-  Keep captioning independent of Django and PostgreSQL.
+  Keep `backend/captioning/` independent of Django, PostgreSQL, Redis, RQ,
+  and the project's job and settings modules. The job layer can import
+  `captioning` and pass it paths or configuration. The captioning package
+  can import its own modules. CI enforces this boundary through the scoped
+  configuration in `backend/captioning/ruff.toml`.
 - Build in small increments. Get approval before changing the schema, worker
   queue, deployment architecture, or a shared interface other work depends on.
 
