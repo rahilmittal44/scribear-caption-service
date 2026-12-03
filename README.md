@@ -153,18 +153,18 @@ test starts its own workers. The test uses fixed transcription responses.
 Django creates and removes a separate database for its API suite.
 
 The Actions run summary includes branch coverage reports for the Django API
-suite and the captioning unit tests. Read the `Missing` column for missed lines
-and branch destinations, such as `84->87`. CI fails if either total drops below
+suite, the captioning unit tests, and the RQ worker code that the Redis smoke
+test exercises. Read the `Missing` column for missed lines
+and branch destinations, such as `84->87`. CI fails if any total drops below
 the minimum set in `.github/workflows/ci.yml`. Raise the minimum when a change
-improves coverage. RQ worker smoke tests run separately, including
-tests that fork or kill a process.
+improves coverage. The worker report covers forked work horses through
+`backend/tests/worker.coveragerc`. The crash recovery and Redis restart probes
+kill or restart processes, so they run without coverage.
 
 ### Deferred coverage policy
 
 - Publish separate branch-only percentages in GitHub Actions and retain the
   detailed HTML reports as downloadable artifacts.
-- Measure the worker code (`caption_queue.py` and the queue commands), which
-  only the Docker smoke tests exercise, and give it its own minimum.
 - When executable frontend code is added, require tests and a branch coverage
   report that includes all frontend source files, including unimported files.
 
