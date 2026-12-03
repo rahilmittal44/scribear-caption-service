@@ -25,6 +25,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      - name: Use example environment
+        run: cp .env.example .env
       - name: Check Python
         run: |
           python3 -m venv "$RUNNER_TEMP/ruff-venv"
@@ -33,7 +35,13 @@ jobs:
       - name: Check GitHub Actions workflows
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7
       - name: Validate Compose
-        run: docker compose config --quiet
+        run: |
+          docker compose config --quiet
+          # Compose must refuse to start without explicit secrets.
+          if docker compose --env-file /dev/null config --quiet 2>/dev/null; then
+            echo "Compose accepted missing DJANGO_SECRET_KEY and POSTGRES_PASSWORD" >&2
+            exit 1
+          fi
 
   django:
     name: Django + PostgreSQL
@@ -43,6 +51,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      - name: Use example environment
+        run: cp .env.example .env
       - name: Build and start website and backend
         run: docker compose up --build --detach --wait --wait-timeout 90 web
       - name: Check for missing migrations
@@ -83,6 +93,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      - name: Use example environment
+        run: cp .env.example .env
       - name: Test captioning logic with branch coverage
         run: |
           python3 -m venv "$RUNNER_TEMP/coverage-venv"

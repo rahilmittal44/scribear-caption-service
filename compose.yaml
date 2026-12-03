@@ -4,12 +4,14 @@ x-django: &django
     - job-media:/data
   environment:
     LUMEN_API_KEY: ${LUMEN_API_KEY:-}
-    DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-scribear-local-development-only}
+    # Refuse to start without explicit secrets so a deployment never signs
+    # sessions or tracking links with the public development values.
+    DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?Set DJANGO_SECRET_KEY in .env}
     DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1,backend
     POSTGRES_HOST: db
     POSTGRES_DB: scribear
     POSTGRES_USER: scribear
-    POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-scribear-local-development-only}
+    POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
 
 services:
   web:
@@ -61,7 +63,7 @@ services:
     environment:
       POSTGRES_DB: scribear
       POSTGRES_USER: scribear
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-scribear-local-development-only}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:

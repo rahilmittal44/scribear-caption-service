@@ -1,3 +1,4 @@
+import logging
 import os
 from contextlib import contextmanager
 from fcntl import LOCK_EX, LOCK_NB, flock
@@ -12,6 +13,8 @@ from django.utils import timezone
 from api.models import Job
 
 CAPTION_FAILURE_MESSAGE = "Could not generate captions for this job."
+
+logger = logging.getLogger(__name__)
 
 
 class CaptionJobError(Exception):
@@ -99,7 +102,14 @@ def _caption_job(job_id, data_dir, from_queue, retry_pending):
     try:
         caption_file(media_path, output)
     except (Exception, KeyboardInterrupt):
-        # Provider and FFmpeg errors can contain details that must stay private.
+        # Provider and FFmpeg errors can contain details that must stay private,
+        # so record them in the server log and give the user a generic message.
+        logger.exception(
+            "Captioning failed for job %s (attempt %s, retry pending: %s)",
+            job_id,
+            job.captioning_attempts + 1,
+            retry_pending,
+        )
         if retry_pending:
             jobs.update(state=Job.State.RETRY_WAIT_CAPTIONING, updated_at=timezone.now())
         else:
