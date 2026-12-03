@@ -31,18 +31,12 @@ class Job(models.Model):
 
     PUBLIC_STATUS_MAP = {
         State.QUEUED_ACQUISITION: "queued",
-        State.ACQUIRING: "processing",
-        State.RETRY_WAIT_ACQUISITION: "processing",
-        State.QUEUED_CAPTIONING: "processing",
-        State.CAPTIONING: "processing",
-        State.RETRY_WAIT_CAPTIONING: "processing",
         State.COMPLETED: "completed",
         State.FAILED: "failed",
     }
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     session_id = models.CharField(max_length=64)
-    tracking_token_hash = models.CharField(max_length=64)
 
     media_url = models.TextField()
     idempotency_key = models.CharField(max_length=128, null=True, blank=True)
