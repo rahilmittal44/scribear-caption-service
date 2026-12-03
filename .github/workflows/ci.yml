@@ -73,6 +73,25 @@ jobs:
         run: docker compose exec -T backend python - < backend/tests/container_smoke.py
       - name: Exercise caption jobs through Redis
         run: docker compose run --build --rm --no-deps -T caption-worker python - < backend/tests/caption_worker_smoke.py
+      - name: Recover a job after killing its worker container
+        run: |
+          test_mount="$PWD/backend/tests:/smoke-tests:ro"
+          probe() {
+            docker compose run --rm --no-deps -T -v "$test_mount" -e PYTHONPATH=/app \
+              caption-worker python /smoke-tests/caption_worker_recovery.py "$@"
+          }
+          fixture=$(probe seed)
+          read -r job_id task_id <<< "$fixture"
+          test -n "$job_id" && test -n "$task_id"
+          victim="caption-recovery-$job_id"
+          trap 'docker rm -f "$victim" >/dev/null 2>&1 || true' EXIT
+          docker compose run -d --no-deps -T --name "$victim" -v "$test_mount" -e PYTHONPATH=/app \
+            caption-worker python /smoke-tests/caption_worker_recovery.py park "$job_id" "$task_id"
+          probe wait-started "$job_id" "$task_id"
+          docker kill --signal KILL "$victim"
+          test "$(docker inspect --format '{{.State.ExitCode}}' "$victim")" = 137
+          probe wait-expired "$job_id" "$task_id"
+          probe recover "$job_id" "$task_id"
       - name: Show service logs on failure
         if: failure()
         run: docker compose logs --no-color
