@@ -1,18 +1,15 @@
 import json
-from pathlib import Path
+from functools import wraps
 
 from django.conf import settings
 from django.core.exceptions import RequestDataTooBig
-from django.db import IntegrityError, connection, transaction
+from django.db import connection, transaction
 from django.http import FileResponse, HttpResponse, JsonResponse
 from django.middleware.csrf import get_token
-from django.urls import reverse
+from django.utils.decorators import method_decorator
+from django.views import View
 from django.views.decorators.csrf import csrf_exempt
-from django.views.decorators.http import (
-    require_http_methods,
-    require_POST,
-    require_safe,
-)
+from django.views.decorators.http import require_POST, require_safe
 
 from .auth import (
     authorize_job_access,
@@ -20,21 +17,83 @@ from .auth import (
     get_session_id,
     sign_tracking_token,
 )
+from .forms import JobSubmissionForm
 from .models import Job
-from .validators import InvalidMediaUrlError, normalize_youtube_url
-
-MAX_IDEMPOTENCY_KEY_LENGTH = 128
 
 
-def _error_response(
-    code: str,
-    message: str,
-    status: int,
-) -> JsonResponse:
-    return JsonResponse(
-        {"error": {"code": code, "message": message}},
-        status=status,
+class ApiError(Exception):
+    """An error the API reports to the client as {"error": {"code", "message"}}."""
+
+    def __init__(self, code: str, message: str, status: int):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.status = status
+
+    def as_response(self) -> JsonResponse:
+        return JsonResponse(
+            {"error": {"code": self.code, "message": self.message}},
+            status=self.status,
+        )
+
+
+def api_errors(view):
+    """Turn an ApiError raised anywhere in the view into its JSON response."""
+
+    @wraps(view)
+    def wrapper(*args, **kwargs):
+        try:
+            return view(*args, **kwargs)
+        except ApiError as error:
+            return error.as_response()
+
+    return wrapper
+
+
+def _require_json(request) -> None:
+    # Cross-origin JSON requests need a CORS preflight, so another site's plain
+    # HTML form cannot post to these endpoints.
+    if request.content_type != "application/json":
+        raise ApiError(
+            "UNSUPPORTED_MEDIA_TYPE", "Content-Type must be application/json.", 415
+        )
+
+
+def _read_json_object(request) -> dict:
+    _require_json(request)
+    try:
+        payload = json.loads(request.body.decode("utf-8"))
+    except RequestDataTooBig:
+        raise ApiError("PAYLOAD_TOO_LARGE", "Request body is too large.", 413) from None
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise ApiError(
+            "INVALID_JSON", "Request body must be valid JSON.", 400
+        ) from None
+    if not isinstance(payload, dict):
+        raise ApiError("INVALID_JSON", "Request body must be a JSON object.", 400)
+    return payload
+
+
+def _submission_form(request) -> JobSubmissionForm:
+    payload = _read_json_object(request)
+    form = JobSubmissionForm(
+        {
+            "media_url": payload.get("media_url"),
+            "idempotency_key": request.headers.get("Idempotency-Key"),
+        }
     )
+    if not form.is_valid():
+        field, errors = next(iter(form.errors.items()))
+        raise ApiError(JobSubmissionForm.ERROR_CODES[field], errors[0], 400)
+    return form
+
+
+def _lock_session(session_id: str) -> None:
+    # Serialize submissions from one browser session until the transaction ends.
+    # With this lock held, the idempotency lookup, the unfinished-job count, and
+    # the insert cannot race, so a duplicate key cannot reach the unique constraint.
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", [session_id])
 
 
 def _public_error(job: Job) -> dict[str, str] | None:
@@ -46,267 +105,140 @@ def _public_error(job: Job) -> dict[str, str] | None:
     }
 
 
-def _result_url(job: Job) -> str | None:
-    if job.state == Job.State.COMPLETED and job.caption_location:
-        return reverse("job-result", kwargs={"job_id": job.id})
-    return None
-
-
-def _serialize_job_detail(job: Job) -> dict:
+def _job_detail(job: Job) -> dict:
     return {
         "job_id": str(job.id),
         "status": job.public_status,
-        "result_url": _result_url(job),
+        "result_url": job.result_url,
         "error": _public_error(job),
     }
 
 
-def _serialize_job_summary(job: Job) -> dict:
+def _job_summary(job: Job) -> dict:
     return {
-        **_serialize_job_detail(job),
+        **_job_detail(job),
         "media_url": job.media_url,
-        "tracking_url": f"/jobs/{job.id}",
+        "tracking_url": job.tracking_path,
         "created_at": job.created_at.isoformat(),
     }
 
 
-def _parse_submission_request(request) -> tuple[str, str | None] | JsonResponse:
-    if request.content_type != "application/json":
-        return _error_response(
-            "UNSUPPORTED_MEDIA_TYPE",
-            "Content-Type must be application/json.",
-            status=415,
-        )
-
-    try:
-        payload = json.loads(request.body.decode("utf-8"))
-    except RequestDataTooBig:
-        return _error_response(
-            "PAYLOAD_TOO_LARGE",
-            "Request body is too large.",
-            status=413,
-        )
-
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        return _error_response(
-            "INVALID_JSON",
-            "Request body must be valid JSON.",
-            status=400,
-        )
-
-    if not isinstance(payload, dict):
-        return _error_response(
-            "INVALID_JSON",
-            "Request body must be a JSON object.",
-            status=400,
-        )
-
-    try:
-        media_url = normalize_youtube_url(payload.get("media_url"))
-    except InvalidMediaUrlError as exc:
-        return _error_response("INVALID_MEDIA_URL", str(exc), status=400)
-
-    raw_key = request.headers.get("Idempotency-Key")
-    idempotency_key: str | None = None
-    if raw_key is not None:
-        idempotency_key = raw_key.strip()
-        if not idempotency_key or len(idempotency_key) > MAX_IDEMPOTENCY_KEY_LENGTH:
-            return _error_response(
-                "INVALID_IDEMPOTENCY_KEY",
-                f"Idempotency-Key must be between 1 and {MAX_IDEMPOTENCY_KEY_LENGTH} characters.",
-                status=400,
-            )
-
-    return media_url, idempotency_key
-
-
-def _acquire_session_lock(session_id: str) -> None:
-    if connection.vendor == "postgresql":
-        with connection.cursor() as cursor:
-            cursor.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", [session_id])
-
-
-def _check_unfinished_job_limit(session_id: str) -> JsonResponse | None:
-    unfinished_count = Job.objects.filter(
-        session_id=session_id,
-        state__in=Job.UNFINISHED_STATES,
-    ).count()
-    if unfinished_count >= settings.SCRIBEAR_MAX_UNFINISHED_JOBS_PER_SESSION:
-        return _error_response(
-            "TOO_MANY_UNFINISHED_JOBS",
-            "Too many active jobs for this browser session. Wait for a job to finish before submitting another.",
-            status=429,
-        )
-    return None
-
-
-def _handle_list_jobs(request) -> JsonResponse:
-    session_id = get_session_id(request)
-    if session_id is None:
-        return JsonResponse({"jobs": []}, status=200)
-
-    jobs = Job.objects.filter(session_id=session_id)[
-        : settings.SCRIBEAR_RECENT_JOBS_LIMIT
-    ]
-    return JsonResponse(
-        {"jobs": [_serialize_job_summary(job) for job in jobs]},
-        status=200,
-    )
-
-
-def _accepted_job_response(job: Job) -> JsonResponse:
+def _accepted(job: Job) -> JsonResponse:
     return JsonResponse(
         {
             "job_id": str(job.id),
             "status": job.public_status,
-            "tracking_url": f"/jobs/{job.id}#token={sign_tracking_token(job.id)}",
+            "tracking_url": f"{job.tracking_path}#token={sign_tracking_token(job.id)}",
         },
         status=202,
     )
 
 
-def _idempotent_replay_response(existing: Job, media_url: str) -> JsonResponse:
-    if existing.media_url != media_url:
-        return _error_response(
-            "IDEMPOTENCY_KEY_CONFLICT",
-            "Idempotency-Key was already used with a different media_url.",
-            status=409,
+def _get_accessible_job(request, job_id) -> Job:
+    job = Job.objects.filter(id=job_id).first()
+    if job is None:
+        raise ApiError("JOB_NOT_FOUND", "Job not found.", 404)
+    if not authorize_job_access(request, job):
+        raise ApiError(
+            "FORBIDDEN", "Missing or invalid tracking access for this job.", 403
         )
-    return _accepted_job_response(existing)
+    return job
 
 
-def _handle_create_job(request) -> JsonResponse:
-    parsed = _parse_submission_request(request)
-    if isinstance(parsed, JsonResponse):
-        return parsed
-    media_url, idempotency_key = parsed
-
-    session_id = get_session_id(request)
-    if session_id is None:
-        return _error_response(
-            "SESSION_REQUIRED",
-            "Start a browser session before submitting a job.",
-            status=400,
-        )
-
-    with transaction.atomic():
-        _acquire_session_lock(session_id)
-
-        if idempotency_key is not None:
-            existing = (
-                Job.objects.select_for_update()
-                .filter(session_id=session_id, idempotency_key=idempotency_key)
-                .first()
-            )
-            if existing is not None:
-                return _idempotent_replay_response(existing, media_url)
-
-        limit_error = _check_unfinished_job_limit(session_id)
-        if limit_error is not None:
-            return limit_error
-
-        try:
-            with transaction.atomic():
-                job = Job.objects.create(
-                    session_id=session_id,
-                    media_url=media_url,
-                    idempotency_key=idempotency_key,
-                )
-        except IntegrityError:
-            if idempotency_key is None:
-                raise
-            existing = Job.objects.filter(
-                session_id=session_id,
-                idempotency_key=idempotency_key,
-            ).first()
-            if existing is None:
-                raise
-            return _idempotent_replay_response(existing, media_url)
-
-    return _accepted_job_response(job)
+def csrf_failure(request, reason=""):
+    return ApiError("CSRF_FAILED", "Missing or invalid CSRF token.", 403).as_response()
 
 
 @csrf_exempt
 @require_POST
+@api_errors
 def start_session(request):
     """Set the session cookie before a submission can write a job."""
-    # Require JSON, as job submission does, to prevent cross-origin form posts.
-    if request.content_type != "application/json":
-        return _error_response(
-            "UNSUPPORTED_MEDIA_TYPE",
-            "Content-Type must be application/json.",
-            status=415,
-        )
+    _require_json(request)
     ensure_job_session(request)
     get_token(request)  # Ask Django's middleware to send the CSRF cookie.
     return HttpResponse(status=204, headers={"Cache-Control": "no-store"})
 
 
-def csrf_failure(request, reason=""):
-    return _error_response("CSRF_FAILED", "Missing or invalid CSRF token.", status=403)
+@method_decorator(api_errors, name="dispatch")
+class JobCollectionView(View):
+    """List the browser session's recent jobs or submit a new one."""
 
+    http_method_names = ["get", "post"]
 
-@require_http_methods(["GET", "POST"])
-def jobs_collection(request):
-    """List recent jobs for the current browser session or submit a new job."""
-    if request.method == "GET":
-        return _handle_list_jobs(request)
-    return _handle_create_job(request)
+    def get(self, request):
+        session_id = get_session_id(request)
+        if session_id is None:
+            return JsonResponse({"jobs": []})
+        jobs = Job.objects.for_session(session_id)[
+            : settings.SCRIBEAR_RECENT_JOBS_LIMIT
+        ]
+        return JsonResponse({"jobs": [_job_summary(job) for job in jobs]})
 
+    def post(self, request):
+        form = _submission_form(request)
+        media_url = form.cleaned_data["media_url"]
+        idempotency_key = form.cleaned_data["idempotency_key"]
 
-def _get_accessible_job(request, job_id) -> Job | JsonResponse:
-    job = Job.objects.filter(id=job_id).first()
-    if job is None:
-        return _error_response("JOB_NOT_FOUND", "Job not found.", status=404)
+        session_id = get_session_id(request)
+        if session_id is None:
+            raise ApiError(
+                "SESSION_REQUIRED",
+                "Start a browser session before submitting a job.",
+                400,
+            )
 
-    if not authorize_job_access(request, job):
-        return _error_response(
-            "FORBIDDEN",
-            "Missing or invalid tracking access for this job.",
-            status=403,
-        )
+        with transaction.atomic():
+            _lock_session(session_id)
+            session_jobs = Job.objects.for_session(session_id)
 
-    return job
+            if idempotency_key is not None:
+                existing = session_jobs.filter(idempotency_key=idempotency_key).first()
+                if existing is not None:
+                    if existing.media_url != media_url:
+                        raise ApiError(
+                            "IDEMPOTENCY_KEY_CONFLICT",
+                            "Idempotency-Key was already used with a different media_url.",
+                            409,
+                        )
+                    return _accepted(existing)
+
+            if (
+                session_jobs.unfinished().count()
+                >= settings.SCRIBEAR_MAX_UNFINISHED_JOBS_PER_SESSION
+            ):
+                raise ApiError(
+                    "TOO_MANY_UNFINISHED_JOBS",
+                    "Too many active jobs for this browser session. "
+                    "Wait for a job to finish before submitting another.",
+                    429,
+                )
+
+            job = Job.objects.create(
+                session_id=session_id,
+                media_url=media_url,
+                idempotency_key=idempotency_key,
+            )
+        return _accepted(job)
 
 
 @require_safe
+@api_errors
 def job_detail(request, job_id):
     """Return the current status and metadata for a single job."""
-    job = _get_accessible_job(request, job_id)
-    if isinstance(job, JsonResponse):
-        return job
-    return JsonResponse(_serialize_job_detail(job), status=200)
-
-
-def _resolve_caption_path(job: Job) -> Path | None:
-    relative_path = job.relative_caption_path
-    if job.caption_location != relative_path.as_posix():
-        return None
-    data_root = Path(settings.SCRIBEAR_DATA_DIR).resolve()
-    expected_path = data_root / relative_path
-    # Reject redirects to other jobs or files through symlinks.
-    if expected_path.resolve() != expected_path or not expected_path.is_file():
-        return None
-    return expected_path
+    return JsonResponse(_job_detail(_get_accessible_job(request, job_id)))
 
 
 @require_safe
+@api_errors
 def job_result(request, job_id):
     """Download the generated WebVTT file for a completed job."""
     job = _get_accessible_job(request, job_id)
-    if isinstance(job, JsonResponse):
-        return job
-
-    caption_path = None
-    if job.state == Job.State.COMPLETED and job.caption_location:
-        caption_path = _resolve_caption_path(job)
+    caption_path = job.caption_path()
     if caption_path is None:
-        return _error_response(
-            "RESULT_NOT_AVAILABLE",
-            "Captions are not available for this job.",
-            status=409,
+        raise ApiError(
+            "RESULT_NOT_AVAILABLE", "Captions are not available for this job.", 409
         )
-
     return FileResponse(
         caption_path.open("rb"),
         content_type="text/vtt; charset=utf-8",

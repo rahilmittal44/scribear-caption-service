@@ -2,17 +2,15 @@ import logging
 import os
 from contextlib import contextmanager
 from fcntl import LOCK_EX, LOCK_NB, flock
-from pathlib import Path
 from uuid import UUID
 
 from captioning import caption_file
-from django.conf import settings
 from django.db import transaction
-from django.utils import timezone
 
 from api.models import Job
 
-CAPTION_FAILURE_MESSAGE = "Could not generate captions for this job."
+MEDIA_ERROR = "Job must point to an existing media file in its job directory."
+NOT_READY_ERROR = "Job is not ready for captioning."
 
 logger = logging.getLogger(__name__)
 
@@ -27,19 +25,18 @@ def process_caption_job(job_id, *, from_queue=False, retry_pending=False):
     except ValueError:
         raise CaptionJobError("Job ID must be a UUID.") from None
 
-    data_dir = Path(settings.SCRIBEAR_DATA_DIR).resolve()
-    job_dir = data_dir / "jobs" / str(job_id)
-    if job_dir.resolve() != job_dir or not job_dir.is_dir():
+    job_dir = Job.directory_for(job_id)
+    if job_dir is None:
         if not Job.objects.filter(pk=job_id).exists():
             raise CaptionJobError("Job not found.")
-        raise CaptionJobError("Job must point to an existing media file in its job directory.")
+        raise CaptionJobError(MEDIA_ERROR)
 
     with caption_lock(job_dir) as acquired:
         if acquired:
-            return _caption_job(job_id, data_dir, from_queue, retry_pending)
+            return _caption_job(job_id, from_queue, retry_pending)
         if from_queue:
             return None
-        raise CaptionJobError("Job is not ready for captioning.")
+        raise CaptionJobError(NOT_READY_ERROR)
 
 
 @contextmanager
@@ -57,47 +54,34 @@ def caption_lock(job_dir):
         os.close(fd)
 
 
-def _caption_job(job_id, data_dir, from_queue, retry_pending):
-    jobs = Job.objects.filter(pk=job_id)
+def _ready_for_captioning(job, from_queue):
+    if job.state in (Job.State.QUEUED_CAPTIONING, Job.State.RETRY_WAIT_CAPTIONING):
+        return True
+    if job.state == Job.State.FAILED and job.failed_stage == Job.Stage.CAPTIONING:
+        return True
+    # A queued retry can find the job still CAPTIONING after its worker died.
+    return from_queue and job.state == Job.State.CAPTIONING
+
+
+def _caption_job(job_id, from_queue, retry_pending):
     with transaction.atomic():
-        job = jobs.select_for_update().first()
+        job = Job.objects.select_for_update().filter(pk=job_id).first()
         if job is None:
             raise CaptionJobError("Job not found.")
-        queued = job.state in (Job.State.QUEUED_CAPTIONING, Job.State.RETRY_WAIT_CAPTIONING)
-        failed_captioning = (
-            job.state == Job.State.FAILED and job.failed_stage == Job.Stage.CAPTIONING
-        )
         if from_queue and job.state == Job.State.COMPLETED:
             return None
-        interrupted = from_queue and job.state == Job.State.CAPTIONING
-        if not (queued or failed_captioning or interrupted):
-            raise CaptionJobError("Job is not ready for captioning.")
+        if not _ready_for_captioning(job, from_queue):
+            raise CaptionJobError(NOT_READY_ERROR)
 
-        media_path = data_dir / (job.media_location or "")
-        job_dir = data_dir / job.relative_job_dir
-        output = data_dir / job.relative_caption_path
-        if (
-            Path(job.media_location or "").is_absolute()
-            or not media_path.is_relative_to(job_dir)
-            or media_path == output
-            or media_path.resolve() != media_path
-            or not media_path.is_file()
-        ):
-            raise CaptionJobError("Job must point to an existing media file in its job directory.")
-        if output.is_symlink():
+        media_path = job.media_path()
+        if media_path is None:
+            raise CaptionJobError(MEDIA_ERROR)
+        output = job.caption_output_path()
+        if output is None:
             raise CaptionJobError("Job output paths must be inside the job directory.")
 
         # Publish the attempt before calling Lumen.
-        jobs.update(
-            state=Job.State.CAPTIONING,
-            captioning_attempts=job.captioning_attempts + 1,
-            failed_stage=None,
-            error_code=None,
-            error_message=None,
-            caption_location=None,
-            finished_at=None,
-            updated_at=timezone.now(),
-        )
+        job.start_captioning()
 
     try:
         caption_file(media_path, output)
@@ -107,32 +91,14 @@ def _caption_job(job_id, data_dir, from_queue, retry_pending):
         logger.exception(
             "Captioning failed for job %s (attempt %s, retry pending: %s)",
             job_id,
-            job.captioning_attempts + 1,
+            job.captioning_attempts,
             retry_pending,
         )
         if retry_pending:
-            jobs.update(state=Job.State.RETRY_WAIT_CAPTIONING, updated_at=timezone.now())
+            job.wait_to_retry_captioning()
         else:
-            mark_caption_failed(jobs)
-        raise CaptionJobError(CAPTION_FAILURE_MESSAGE) from None
+            job.fail_captioning()
+        raise CaptionJobError(Job.CAPTION_FAILURE_MESSAGE) from None
 
-    finished_at = timezone.now()
-    jobs.update(
-        state=Job.State.COMPLETED,
-        caption_location=job.relative_caption_path.as_posix(),
-        finished_at=finished_at,
-        updated_at=finished_at,
-    )
-    return job.relative_caption_path.as_posix()
-
-
-def mark_caption_failed(jobs):
-    finished_at = timezone.now()
-    jobs.update(
-        state=Job.State.FAILED,
-        failed_stage=Job.Stage.CAPTIONING,
-        error_code="CAPTIONING_FAILED",
-        error_message=CAPTION_FAILURE_MESSAGE,
-        finished_at=finished_at,
-        updated_at=finished_at,
-    )
+    job.complete_captioning()
+    return job.caption_location

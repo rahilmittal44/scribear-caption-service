@@ -14,6 +14,8 @@ YOUTUBE_HOSTS = frozenset(
     }
 )
 YOUTU_BE_HOSTS = frozenset({"youtu.be", "www.youtu.be"})
+VIDEO_PATH_PREFIXES = frozenset({"shorts", "live", "embed"})
+INVALID_MEDIA_URL_MESSAGE = "Enter a supported public YouTube video URL."
 validate_http_url = URLValidator(schemes=["http", "https"])
 
 
@@ -26,46 +28,41 @@ def _extract_video_id(parsed) -> str | None:
     path_parts = [part for part in parsed.path.split("/") if part]
 
     if host in YOUTU_BE_HOSTS:
-        if len(path_parts) == 1 and YOUTUBE_VIDEO_ID_RE.fullmatch(path_parts[0]):
-            return path_parts[0]
+        # youtu.be/<id>
+        match path_parts:
+            case [video_id]:
+                return video_id
         return None
 
     if host in YOUTUBE_HOSTS:
-        if path_parts == ["watch"]:
-            video_ids = parse_qs(parsed.query).get("v", [])
-            if len(video_ids) == 1 and YOUTUBE_VIDEO_ID_RE.fullmatch(video_ids[0]):
-                return video_ids[0]
-            return None
-
-        if (
-            len(path_parts) == 2
-            and path_parts[0] in {"shorts", "live", "embed"}
-            and YOUTUBE_VIDEO_ID_RE.fullmatch(path_parts[1])
-        ):
-            return path_parts[1]
-
+        match path_parts:
+            # youtube.com/watch?v=<id>
+            case ["watch"]:
+                video_ids = parse_qs(parsed.query).get("v", [])
+                return video_ids[0] if len(video_ids) == 1 else None
+            # youtube.com/shorts/<id>, /live/<id>, /embed/<id>
+            case [prefix, video_id] if prefix in VIDEO_PATH_PREFIXES:
+                return video_id
     return None
 
 
 def normalize_youtube_url(raw_url: object) -> str:
     """Validate a public YouTube video URL and return its canonical watch URL."""
     if not isinstance(raw_url, str):
-        raise InvalidMediaUrlError("Enter a supported public YouTube video URL.")
+        raise InvalidMediaUrlError(INVALID_MEDIA_URL_MESSAGE)
 
     candidate = raw_url.strip()
     try:
         validate_http_url(candidate)
         parsed = urlsplit(candidate)
     except (ValidationError, ValueError) as exc:
-        raise InvalidMediaUrlError(
-            "Enter a supported public YouTube video URL."
-        ) from exc
+        raise InvalidMediaUrlError(INVALID_MEDIA_URL_MESSAGE) from exc
 
     if parsed.username is not None or parsed.password is not None:
-        raise InvalidMediaUrlError("Enter a supported public YouTube video URL.")
+        raise InvalidMediaUrlError(INVALID_MEDIA_URL_MESSAGE)
 
     video_id = _extract_video_id(parsed)
-    if not video_id:
-        raise InvalidMediaUrlError("Enter a supported public YouTube video URL.")
+    if video_id is None or not YOUTUBE_VIDEO_ID_RE.fullmatch(video_id):
+        raise InvalidMediaUrlError(INVALID_MEDIA_URL_MESSAGE)
 
     return f"https://www.youtube.com/watch?v={video_id}"

@@ -28,13 +28,13 @@ def authorize_job_access(request, job: Job) -> bool:
     """Authorize access via Bearer tracking token or matching session cookie."""
     auth_header = request.headers.get("Authorization")
     if auth_header is not None:
-        parts = auth_header.split()
-        if len(parts) != 2 or parts[0].lower() != "bearer":
-            return False
-        try:
-            return Signer(salt=TRACKING_TOKEN_SALT).unsign(parts[1]) == str(job.id)
-        except BadSignature:
-            return False
+        match auth_header.split():
+            case [scheme, token] if scheme.lower() == "bearer":
+                try:
+                    return Signer(salt=TRACKING_TOKEN_SALT).unsign(token) == str(job.id)
+                except BadSignature:
+                    return False
+        return False
 
     session_id = get_session_id(request)
     if session_id is None:
