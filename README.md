@@ -82,7 +82,7 @@ chunks are cached beside the output for retries. The function returns the
 finished VTT path after the file is written and raises on failure.
 
 To check the captioning pipeline inside a running container with a fixed Lumen
-response, run `docker compose exec -T backend python - < backend/tests/container_smoke.py`.
+response, run `docker compose exec -T backend python - < backend/tests/smoke/container_smoke.py`.
 
 
 ### Caption queue
@@ -142,8 +142,8 @@ Run the container checks from the repo root:
 docker compose -p scribear-check up --build --detach --wait backend redis
 docker compose -p scribear-check exec -T backend python manage.py makemigrations --check --dry-run
 docker compose -p scribear-check exec -T backend python manage.py test api
-docker compose -p scribear-check exec -T backend python - < backend/tests/container_smoke.py
-docker compose -p scribear-check run --build --rm --no-deps -T caption-worker python - < backend/tests/caption_worker_smoke.py
+docker compose -p scribear-check exec -T backend python - < backend/tests/smoke/container_smoke.py
+docker compose -p scribear-check run --build --rm --no-deps -T caption-worker python - < backend/tests/smoke/caption_worker_smoke.py
 docker compose -p scribear-check down --volumes
 ```
 
@@ -158,7 +158,7 @@ test exercises. Read the `Missing` column for missed lines
 and branch destinations, such as `84->87`. CI fails if any total drops below
 the minimum set in `.github/workflows/ci.yml`. Raise the minimum when a change
 improves coverage. The worker report covers forked work horses through
-`backend/tests/worker.coveragerc`. The crash recovery and Redis restart probes
+`backend/tests/smoke/worker.coveragerc`. The crash recovery and Redis restart probes
 kill or restart processes, so they run without coverage.
 
 ### Deferred coverage policy
@@ -168,11 +168,14 @@ kill or restart processes, so they run without coverage.
 - When executable frontend code is added, require tests and a branch coverage
   report that includes all frontend source files, including unimported files.
 
-Add jobs API tests under `backend/api/`. The backend Docker image copies that
-package, and the GitHub Actions workflow discovers the tests with
-`manage.py test api`. If you add a separate suite that needs Docker, make its
-files and dependencies available in the container and add a step to
-`.github/workflows/ci.yml` to run it.
+Tests live in three places:
+
+- `backend/api/tests/`: Django jobs API tests, one `test_<module>.py` per
+  module under test. `manage.py test api` runs them against PostgreSQL.
+- `backend/tests/`: captioning unit tests that run without Django or Docker.
+- `backend/tests/smoke/`: Docker scripts that exercise real workers, Redis,
+  and FFmpeg. CI runs each one explicitly, so add a step to
+  `.github/workflows/ci.yml` for a new smoke script.
 
 ## Updating build dependencies
 

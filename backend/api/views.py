@@ -8,7 +8,9 @@ from django.http import FileResponse, HttpResponse, JsonResponse
 from django.middleware.csrf import get_token
 from django.utils.decorators import method_decorator
 from django.views import View
-from django.views.decorators.csrf import csrf_exempt
+
+# The session bootstrap must run before the browser has a CSRF cookie.
+from django.views.decorators.csrf import csrf_exempt  # noqa: TID251
 from django.views.decorators.http import require_POST, require_safe
 
 from .auth import (

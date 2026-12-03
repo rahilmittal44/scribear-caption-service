@@ -8,9 +8,9 @@ from django.core.management.base import CommandError
 from django.test import TestCase
 from django.urls import reverse
 
-from .auth import sign_tracking_token
-from .caption_jobs import process_caption_job
-from .models import Job
+from api.auth import sign_tracking_token
+from api.caption_jobs import process_caption_job
+from api.models import Job
 
 
 class CaptionJobTests(TestCase):

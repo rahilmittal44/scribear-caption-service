@@ -2,12 +2,18 @@
 
 import argparse
 import os
+from http import HTTPStatus
 from pathlib import Path
 from time import monotonic, sleep
 from unittest.mock import patch
 
 import django
-from caption_worker_smoke import EXPECTED_VTT, enqueue, make_job
+from caption_worker_smoke import (
+    EXPECTED_VTT,
+    MAX_CAPTIONING_ATTEMPTS,
+    enqueue,
+    make_job,
+)
 from django.conf import settings
 from django.core.management import call_command
 from django.db import connections
@@ -87,7 +93,10 @@ def run(action, job_id, task_id):
 
     assert action == "recover", "The first worker should die with its container"
     job.refresh_from_db()
-    assert job.state == Job.State.COMPLETED and job.captioning_attempts == 2
+    assert (
+        job.state == Job.State.COMPLETED
+        and job.captioning_attempts == MAX_CAPTIONING_ATTEMPTS
+    )
     assert queue.fetch_job(task_id).get_status() == JobStatus.FINISHED
     assert task_id not in registry.get_job_ids(cleanup=False)
     assert task_id not in queue.get_job_ids()
@@ -103,7 +112,7 @@ def run(action, job_id, task_id):
         }
     )
     response = client.get(reverse("job-result", args=[job.pk]))
-    assert response.status_code == 200
+    assert response.status_code == HTTPStatus.OK
     assert b"".join(response.streaming_content) == EXPECTED_VTT.encode()
     print(
         "Replacement worker recovered the abandoned task and published one downloadable VTT"
