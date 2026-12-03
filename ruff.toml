@@ -1,4 +1,12 @@
 target-version = "py312"
 
 [lint]
-select = ["E4", "E7", "E9", "F"]
+select = [
+    "E4", "E7", "E9", "F", "I", "B", "UP", "DTZ", "RUF100",
+    # Exception handling and assertions.
+    "B017", "BLE001", "TRY201",
+    # Unsafe calls, file handling, parsing, networking, and SQL.
+    "S102", "S105", "S108", "S110", "S112", "S113", "S202", "S301",
+    "S307", "S311", "S324", "S501", "S502", "S506", "S602", "S604",
+    "S605", "S608",
+]

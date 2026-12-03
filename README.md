@@ -4,12 +4,17 @@ ScribeAR will turn a public YouTube video URL into downloadable WebVTT captions.
 
 ## Local development
 
-With Docker and Compose installed, run:
+From a fresh checkout, install Docker with Compose v2 and run the following
+from the repository root:
 
 ```sh
 docker compose up --build --detach --wait
 curl --fail http://127.0.0.1:8080/api/health/
 ```
+
+The website and automated tests can run without a Lumen key. To run live
+captioning, copy `.env.example` to `.env` and set `LUMEN_API_KEY` before starting
+the stack.
 
 Open http://127.0.0.1:8080 for the website. Nginx serves the static frontend and
 proxies same-origin API calls to Django. The health endpoint checks PostgreSQL.
@@ -96,23 +101,47 @@ work left behind by a terminated worker container.
 
 ## GitHub Actions
 
-CI runs on pull requests and pushes to `main`. It builds and starts the Compose
-stack, runs the Django jobs API tests against PostgreSQL, checks the website
-and API, and tears down the CI stack.
+CI runs on pull requests and pushes to `main`.
 
-CI also runs `ruff check backend`. To run it locally, install Ruff 0.11.13
-in your development environment. Lint rules live in `ruff.toml` and server
-settings live in `backend/scribear/settings.py`.
+| Check | What it verifies |
+| --- | --- |
+| Lint | Ruff, GitHub Actions syntax, and the resolved Compose configuration |
+| Django + PostgreSQL | Schema migration drift, jobs API tests, and the website and API health checks |
+| RQ + Redis smoke | Caption generation, concurrent duplicate delivery, crash recovery, retry exhaustion, and draining a 25-job backlog |
+| smoke | All three checks passed |
 
-To run the Django jobs API tests locally with the same database engine as CI,
-run these commands from the repo root:
+If branch protection is available for the repository, require the `smoke`
+status and one teammate's approval on `main`. This keeps the merge requirement
+stable when we add or reorganize individual CI jobs.
+
+Install Ruff 0.11.13 to run `ruff check backend` locally. The rules in
+`ruff.toml` check Python errors, unused names, import order, common bug
+patterns, timezone-aware datetime usage, unused lint suppressions, and syntax
+that can be modernized for Python 3.12. If Go is installed,
+`go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7` checks the workflows
+locally.
+
+Run the container checks from the repo root:
 
 ```sh
-docker compose up --build --detach --wait
-docker compose exec -T backend python manage.py test api
+docker compose -p scribear-check up --build --detach --wait backend redis
+docker compose -p scribear-check exec -T backend python manage.py makemigrations --check --dry-run
+docker compose -p scribear-check exec -T backend python manage.py test api
+docker compose -p scribear-check exec -T backend python - < backend/tests/container_smoke.py
+docker compose -p scribear-check run --build --rm --no-deps -T caption-worker python - < backend/tests/caption_worker_smoke.py
+docker compose -p scribear-check down --volumes
 ```
 
-Django creates a separate test database and removes it when the suite finishes.
+These commands use a separate Compose project with disposable volumes. Keep
+its regular caption worker stopped while running the smoke test, since the
+test starts its own workers. The test uses fixed transcription responses.
+Django creates and removes a separate database for its API suite.
+
+The Actions run summary includes branch coverage reports for the Django API
+suite and the captioning unit tests. Read the `Missing` column for missed lines
+and branch destinations, such as `84->87`. The reports establish a baseline
+without a minimum percentage. RQ worker smoke tests run separately, including
+tests that fork or kill a process.
 
 Add jobs API tests under `backend/api/`. The backend Docker image copies that
 package, and the GitHub Actions workflow discovers the tests with

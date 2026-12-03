@@ -6,7 +6,8 @@ from django.core.signing import BadSignature, Signer
 from .models import Job
 
 JOB_SESSION_ID = "job_session_id"
-TRACKING_TOKEN_SALT = "scribear.tracking-token.v1"
+# Public namespace that separates tracking signatures from other Django signatures.
+TRACKING_TOKEN_SALT = "scribear.tracking-token.v1"  # noqa: S105
 
 
 def get_session_id(request) -> str | None:
