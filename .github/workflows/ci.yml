@@ -12,9 +12,10 @@ permissions:
 env:
   COVERAGE_VERSION: '7.10.7'
   # Branch coverage minimums, set just below the baselines measured on main
-  # (API 81.80%, captioning 59.50%). Raise them when coverage improves.
+  # (API 81.80%, captioning 59.50%, worker 87.80%). Raise them when coverage improves.
   API_COVERAGE_MIN_PERCENT: '81'
   CAPTIONING_COVERAGE_MIN_PERCENT: '59'
+  WORKER_COVERAGE_MIN_PERCENT: '87'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
@@ -128,8 +129,32 @@ jobs:
         run: docker compose up --build --detach --wait --wait-timeout 90 backend redis
       - name: Exercise captioning inside the backend container
         run: docker compose exec -T backend python - < backend/tests/container_smoke.py
-      - name: Exercise caption jobs through Redis
-        run: docker compose run --build --rm --no-deps -T caption-worker python - < backend/tests/caption_worker_smoke.py
+      - name: Exercise caption jobs through Redis with branch coverage
+        run: |
+          coverage_dir="$RUNNER_TEMP/worker-coverage"
+          rcfile=backend/tests/worker.coveragerc
+          # The worker runs as an unprivileged user and writes one file per process.
+          mkdir -m 777 "$coverage_dir"
+          docker compose run --build --rm --no-deps -T \
+            -v "$PWD/backend/tests:/smoke-tests:ro" -v "$coverage_dir:/coverage" \
+            -e PYTHONPATH=/app -e COVERAGE_FILE=/coverage/.coverage \
+            -e COVERAGE_VERSION caption-worker sh -c '
+              python -m venv --system-site-packages /tmp/coverage-venv
+              /tmp/coverage-venv/bin/pip install "coverage==$COVERAGE_VERSION"
+              /tmp/coverage-venv/bin/python -m coverage run \
+                --rcfile=/smoke-tests/worker.coveragerc /smoke-tests/caption_worker_smoke.py'
+          coverage="$RUNNER_TEMP/coverage-venv/bin/coverage"
+          export COVERAGE_FILE="$coverage_dir/.coverage"
+          "$coverage" combine --rcfile="$rcfile" "$coverage_dir"
+          "$coverage" report --rcfile="$rcfile" --show-missing > "$RUNNER_TEMP/worker-coverage.txt"
+          cat "$RUNNER_TEMP/worker-coverage.txt"
+          {
+            echo '## RQ worker branch coverage'
+            echo '```text'
+            cat "$RUNNER_TEMP/worker-coverage.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          "$coverage" report --rcfile="$rcfile" --format=total --fail-under "$WORKER_COVERAGE_MIN_PERCENT"
       - name: Drain caption jobs after restarting Redis
         run: |
           test_mount="$PWD/backend/tests:/smoke-tests:ro"
