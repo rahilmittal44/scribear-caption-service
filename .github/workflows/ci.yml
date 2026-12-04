@@ -11,13 +11,15 @@ permissions:
 
 env:
   COVERAGE_VERSION: '7.10.7'
-  # Branch coverage minimums, set just below the baselines measured on main
-  # (API 81.80%, captioning 59.50%, worker 87.80%, frontend 98.58%). Raise them
-  # when coverage improves.
-  API_COVERAGE_MIN_PERCENT: '81'
-  CAPTIONING_COVERAGE_MIN_PERCENT: '59'
-  WORKER_COVERAGE_MIN_PERCENT: '87'
-  FRONTEND_COVERAGE_MIN_PERCENT: '98'
+  # Branch-only coverage minimums (covered branches / all branches), set just
+  # below the baselines measured on main. Raise them when coverage improves.
+  # Coverage.py's own total mixes lines and branches, so it is reported but
+  # not gated. See .github/scripts/check_branch_coverage.py.
+  API_BRANCH_COVERAGE_MIN_PERCENT: '79'
+  CAPTIONING_BRANCH_COVERAGE_MIN_PERCENT: '43'
+  WORKER_BRANCH_COVERAGE_MIN_PERCENT: '60'
+  # Vitest reports branches separately, so its threshold is already branch-only.
+  FRONTEND_BRANCH_COVERAGE_MIN_PERCENT: '98'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
@@ -91,8 +93,9 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           docker compose exec -T -e COVERAGE_FILE=/tmp/.coverage backend \
-            /tmp/coverage-venv/bin/python -m coverage report --format=total \
-            --omit '*/migrations/*,*/tests/*' --fail-under "$API_COVERAGE_MIN_PERCENT"
+            /tmp/coverage-venv/bin/python -m coverage json -q -o - \
+            --omit '*/migrations/*,*/tests/*' \
+            | python3 .github/scripts/check_branch_coverage.py "Django API" "$API_BRANCH_COVERAGE_MIN_PERCENT"
       - name: Check website and API
         run: |
           curl --fail --silent --show-error http://127.0.0.1:8080/ | grep -F '<title>ScribeAR Captions</title>'
@@ -130,7 +133,8 @@ jobs:
             cat "$RUNNER_TEMP/captioning-coverage.txt"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          "$coverage" report --format=total --fail-under "$CAPTIONING_COVERAGE_MIN_PERCENT"
+          "$coverage" json -q -o - \
+            | python3 .github/scripts/check_branch_coverage.py Captioning "$CAPTIONING_BRANCH_COVERAGE_MIN_PERCENT"
       - name: Build backend and start dependencies
         run: docker compose up --build --detach --wait --wait-timeout 90 backend redis
       - name: Exercise captioning inside the backend container
@@ -160,7 +164,8 @@ jobs:
             cat "$RUNNER_TEMP/worker-coverage.txt"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          "$coverage" report --rcfile="$rcfile" --format=total --fail-under "$WORKER_COVERAGE_MIN_PERCENT"
+          "$coverage" json --rcfile="$rcfile" -q -o - \
+            | python3 .github/scripts/check_branch_coverage.py "RQ worker" "$WORKER_BRANCH_COVERAGE_MIN_PERCENT"
       - name: Drain caption jobs after restarting Redis
         run: |
           test_mount="$PWD/backend/tests/smoke:/smoke-tests:ro"
@@ -228,7 +233,7 @@ jobs:
           # The report counts every file under web/src, including unimported ones.
           # Write to a file instead of piping to tee, which would hide a failure.
           status=0
-          npm run coverage -- --coverage.thresholds.branches="$FRONTEND_COVERAGE_MIN_PERCENT" \
+          npm run coverage -- --coverage.thresholds.branches="$FRONTEND_BRANCH_COVERAGE_MIN_PERCENT" \
             > "$RUNNER_TEMP/frontend-coverage.txt" 2>&1 || status=$?
           cat "$RUNNER_TEMP/frontend-coverage.txt"
           exit "$status"
@@ -240,6 +245,9 @@ jobs:
             echo '```text'
             sed -n '/Coverage report from/,$p' "$RUNNER_TEMP/frontend-coverage.txt"
             echo '```'
+            # The same one-line form the other suites use.
+            jq -r '.total.branches | "- Frontend branch coverage: \(.covered)/\(.total) branches (\(.pct)%)"' \
+              coverage/coverage-summary.json
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Build and start website and backend
         working-directory: .

@@ -160,8 +160,8 @@ docker compose up -d --scale caption-worker=2
 PostgreSQL tracks the job state. Redis holds delivery and retry data. Workers
 share the local job volume and use an OS lock on each job directory. If a
 process dies, the OS releases the lock so a retry can resume. The caption queue
-allows one automatic retry. With an active worker, RQ maintenance can recover
-work left behind by a terminated worker container.
+allows one automatic retry. Compose restarts a worker that exits, and the
+restarted worker's RQ maintenance recovers work a terminated worker left behind.
 
 ## GitHub Actions
 
@@ -214,16 +214,18 @@ The Actions run summary includes branch coverage reports for the Django API
 suite, the captioning unit tests, the RQ worker code that the Redis smoke
 test exercises, and the website's unit tests. The website report counts every
 file under `web/src`, including files no test imports. Read the `Missing` column for missed lines
-and branch destinations, such as `84->87`. CI fails if any total drops below
-the minimum set in `.github/workflows/ci.yml`. Raise the minimum when a change
+and branch destinations, such as `84->87`. Coverage.py's `TOTAL` column mixes
+lines and branches, so CI gates on branch coverage alone: covered branches
+out of all branches, checked by `.github/scripts/check_branch_coverage.py`.
+The run summary lists each suite's branch percentage. CI fails if any drops
+below its minimum in `.github/workflows/ci.yml`. Raise the minimum when a change
 improves coverage. The worker report covers forked work horses through
 `backend/tests/smoke/worker.coveragerc`. The crash recovery and Redis restart probes
 kill or restart processes, so they run without coverage.
 
 ### Deferred coverage policy
 
-- Publish separate branch-only percentages in GitHub Actions and retain the
-  detailed HTML reports as downloadable artifacts.
+- Retain the detailed HTML coverage reports as downloadable artifacts.
 
 Tests live in five places:
 
