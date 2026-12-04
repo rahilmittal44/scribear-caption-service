@@ -206,6 +206,18 @@ h2 {
   font: 600 16px var(--sans);
   cursor: pointer;
   white-space: nowrap;
+  /* With an unusually wide font the label is cut short instead of pushing
+     the button off the screen. */
+  min-width: 0;
+}
+
+.theme-toggle svg {
+  flex-shrink: 0;
+}
+
+.theme-toggle-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .theme-toggle:hover {
@@ -790,14 +802,19 @@ h2 {
   list-style: none;
   margin: 0;
   padding: 0;
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  /* Three equal columns. A step is never narrower than its longest word, so
+     with an unusually wide font the last step wraps to a new row instead of
+     a label breaking mid-word. */
+  display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
 .step {
   --tone: var(--ink-2);
   --bar: var(--line);
+  flex: 1 1 0;
+  min-width: min-content;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -843,7 +860,6 @@ h2 {
   font-weight: 700;
   line-height: 1.2;
   color: var(--ink);
-  overflow-wrap: anywhere;
 }
 
 .step-sub {
@@ -1001,9 +1017,7 @@ h2 {
 }
 
 /* Phones: three stepper columns are too narrow for an icon beside "Processing",
-   so the icon sits above a slightly smaller label and no word has to break.
-   The widths leave room for the wider system font used when the web fonts do
-   not load. */
+   so the icon sits above a slightly smaller label. */
 @media (max-width: 460px) {
   .step-body {
     flex-direction: column;
@@ -1018,8 +1032,12 @@ h2 {
 /* The narrowest phones get one step per row at the normal size. */
 @media (max-width: 350px) {
   .stepper {
-    grid-template-columns: minmax(0, 1fr);
+    flex-direction: column;
     gap: 14px;
+  }
+
+  .step {
+    flex: none;
   }
 
   .step-body {

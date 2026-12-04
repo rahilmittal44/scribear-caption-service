@@ -297,12 +297,14 @@ test.describe("Tracking page", () => {
 });
 
 test.describe("Site", () => {
-  test("keeps stepper labels whole when the web fonts cannot load", async ({ browser }) => {
+  test("keeps stepper labels whole in a wide fallback font", async ({ browser }) => {
     const context = await browser.newContext({ viewport: { width: 320, height: PHONE_HEIGHT } });
     await context.route(/fonts\.(googleapis|gstatic)\.com/, (route) => route.abort());
     const page = await context.newPage();
     await submit(page);
     await expect(page.locator(".step-label")).toHaveCount(3);
+    // System fonts differ by machine, so force a wide one to stand in for the worst case.
+    await page.addStyleTag({ content: "* { font-family: Verdana, 'DejaVu Sans', sans-serif !important; }" });
     for (const width of [300, 320, 350, 351, 380, 381, 412, 460, 461]) {
       await page.setViewportSize({ width, height: PHONE_HEIGHT });
       const heights = await page
