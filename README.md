@@ -18,7 +18,7 @@ are set. The example values work for local development and CI. The website and
 automated tests can run without a Lumen key. To run live captioning, set
 `LUMEN_API_KEY` in `.env` before starting the stack.
 
-Open http://127.0.0.1:8080 for the website. Nginx serves the static frontend and
+Open http://127.0.0.1:8080 for the website. Nginx serves the built frontend and
 proxies same-origin API calls to Django. The health endpoint checks PostgreSQL.
 Set `SCRIBEAR_PORT` in your shell or an untracked `.env` file to change the port.
 
@@ -50,6 +50,63 @@ resubmission uses a fresh key even when the video is the same.
 Each browser session can have up to five unfinished jobs by default.
 At the cap, a new submission returns `429 TOO_MANY_UNFINISHED_JOBS`.
 Finishing a job frees a slot, and a retry can still retrieve an existing job.
+
+## Website
+
+The website in `web/` is a React app built with Vite. The `web` image builds
+it and Nginx serves the result, so `docker compose up --build` is enough to
+see a change. It has two pages:
+
+- `/` submits a YouTube link and lists the browser session's recent jobs from
+  `GET /api/jobs/`.
+- `/jobs/<job_id>#token=<token>` is the tracking page. It polls
+  `GET /api/jobs/<job_id>/` every 5 seconds until the job completes or fails,
+  and downloads the VTT from `GET /api/jobs/<job_id>/result/`.
+
+For faster edits, run the Vite dev server against a running Compose stack.
+It needs Node 24 and forwards `/api` to `127.0.0.1:8080`:
+
+```sh
+cd web
+npm ci
+npm run dev
+```
+
+The design came from mockups that assumed a few API behaviors the backend
+does not have yet. The website works without them, and each is a small
+backend follow-up:
+
+| Mockup | Today | Website behavior |
+| --- | --- | --- |
+| Video titles | The API has no title | Shows the video URL |
+| Video URL on the tracking page | `GET /api/jobs/<job_id>/` omits `media_url` | Shown only in the browser that submitted the job, from the session's list |
+| Hourly rate limit with `Retry-After` | `429` only for too many unfinished jobs | Shows the server's message, and a retry time when `Retry-After` is sent |
+| "Captions expired" flag | The download returns `409` once the file is gone | Shows the expired state after a download attempt |
+| Expired job page | `410` is never returned | Handled if the API starts returning it |
+| Failure reasons such as "video is private" | One generic captioning error | Shows the API's `error.message` |
+| Recent jobs kept in `localStorage` | `GET /api/jobs/` lists the session's jobs | Uses the server list; `localStorage` keeps only each job's tracking token |
+| "Save your tracking link" on every job | The session's list has no tokens | Shown when the token is known: from the link, or saved when this browser submitted the job |
+
+Three more choices differ from the mockups on purpose:
+
+- The "last checked" time sits outside the live status region, so a screen
+  reader announces a status change once and not every 5 seconds.
+- The `429` banner is titled "Too many videos in progress", because the limit
+  is on unfinished jobs and not on submissions per hour.
+- A submission that fails for any other reason shows "We couldn’t submit your
+  video". The mockups had no state for it.
+
+A tracking page tries the token in its link, then the token this browser
+saved, then the session cookie alone. The API rejects a wrong token even when
+the cookie is valid, so a mistyped link still opens for the browser that
+submitted the job.
+
+Before an HTTPS deployment, the proxy needs to send `X-Forwarded-Proto` and
+Django needs `SECURE_PROXY_SSL_HEADER` and `CSRF_TRUSTED_ORIGINS`. Without
+them Django answers every submission with `403 CSRF_FAILED`.
+
+Submitting a job does not start any work yet, so a new job stays `Queued`
+until media acquisition is added.
 
 ## Backend captioning
 
@@ -115,7 +172,8 @@ CI runs on pull requests and pushes to `main`.
 | Lint | Ruff, GitHub Actions syntax, secrets in git history, and the resolved Compose configuration |
 | Django + PostgreSQL | Schema migration drift, jobs API tests, and the website and API health checks |
 | RQ + Redis smoke | Caption generation, concurrent duplicate delivery, crash recovery, retry exhaustion, and draining a 25-job backlog |
-| smoke | All three checks passed |
+| Frontend | ESLint, TypeScript, website unit tests, and browser tests against the Compose stack |
+| smoke | All four checks passed |
 
 A repository ruleset protects `main`:
 
@@ -153,8 +211,9 @@ test starts its own workers. The test uses fixed transcription responses.
 Django creates and removes a separate database for its API suite.
 
 The Actions run summary includes branch coverage reports for the Django API
-suite, the captioning unit tests, and the RQ worker code that the Redis smoke
-test exercises. Read the `Missing` column for missed lines
+suite, the captioning unit tests, the RQ worker code that the Redis smoke
+test exercises, and the website's unit tests. The website report counts every
+file under `web/src`, including files no test imports. Read the `Missing` column for missed lines
 and branch destinations, such as `84->87`. Coverage.py's `TOTAL` column mixes
 lines and branches, so CI gates on branch coverage alone: covered branches
 out of all branches, checked by `.github/scripts/check_branch_coverage.py`.
@@ -167,10 +226,8 @@ kill or restart processes, so they run without coverage.
 ### Deferred coverage policy
 
 - Retain the detailed HTML coverage reports as downloadable artifacts.
-- When executable frontend code is added, require tests and a branch coverage
-  report that includes all frontend source files, including unimported files.
 
-Tests live in three places:
+Tests live in five places:
 
 - `backend/api/tests/`: Django jobs API tests, one `test_<module>.py` per
   module under test. `manage.py test api` runs them against PostgreSQL.
@@ -178,6 +235,26 @@ Tests live in three places:
 - `backend/tests/smoke/`: Docker scripts that exercise real workers, Redis,
   and FFmpeg. CI runs each one explicitly, so add a step to
   `.github/workflows/ci.yml` for a new smoke script.
+- `web/src/`: website unit tests beside the code they cover, named
+  `<module>.test.ts` or `.test.tsx`. They run in jsdom with a fake `fetch`.
+- `web/e2e/`: Playwright tests that drive Chromium against the running
+  Compose stack. `web/e2e/backend.ts` moves jobs to the processing, completed,
+  and failed states inside the backend container.
+
+Run the website checks from `web/`:
+
+```sh
+npm ci
+npm run lint
+npm run typecheck
+npm run coverage
+docker compose up --build --detach --wait web
+npx playwright install chromium
+npm run e2e
+```
+
+`npm run e2e` creates jobs in the stack it tests. Set `E2E_BASE_URL` or
+`E2E_COMPOSE_PROJECT` to point it at a stack on another port or project name.
 
 ## Updating build dependencies
 

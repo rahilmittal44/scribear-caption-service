@@ -4,3 +4,7 @@ __pycache__/
 *.py[cod]
 node_modules/
 *.lumen-cache-v1/
+web/dist/
+web/coverage/
+web/test-results/
+web/playwright-report/

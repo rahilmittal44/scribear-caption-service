@@ -26,6 +26,17 @@ updates:
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
 
+  - package-ecosystem: npm
+    directory: /web
+    schedule:
+      interval: monthly
+    groups:
+      frontend:
+        patterns: ["*"]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+
   # Images only receive new digests for the tag we chose, such as
   # python:3.12-slim or postgres:17, which brings in base-image security fixes.
   - package-ecosystem: docker
