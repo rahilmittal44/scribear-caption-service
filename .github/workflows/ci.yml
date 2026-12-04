@@ -206,7 +206,9 @@ jobs:
   frontend:
     name: Frontend
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # Installing the browser's system packages took 9 minutes on one run
+    # when the package mirror was slow; the job normally takes under 4.
+    timeout-minutes: 25
     defaults:
       run:
         working-directory: web
