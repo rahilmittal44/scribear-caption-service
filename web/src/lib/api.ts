@@ -32,7 +32,6 @@ export class ApiError extends Error {
     readonly status: number,
     readonly code: string,
     message: string,
-    readonly retryAfterSeconds: number | null,
   ) {
     super(message);
     this.name = "ApiError";
@@ -47,7 +46,6 @@ export class NetworkError extends Error {
   }
 }
 
-const MS_PER_SECOND = 1000;
 // A request with no answer by now counts as a connection problem, so polling
 // can show its banner and retry instead of waiting forever.
 const REQUEST_TIMEOUT_MS = 20_000;
@@ -57,14 +55,6 @@ const JSON_HEADERS = { "Content-Type": "application/json" };
 
 export function isUnfinished(status: JobStatus): boolean {
   return status === "queued" || status === "processing";
-}
-
-function parseRetryAfter(value: string | null): number | null {
-  if (!value) return null;
-  if (/^\d+$/.test(value.trim())) return Number(value);
-  const date = Date.parse(value);
-  if (Number.isNaN(date)) return null;
-  return Math.max(0, Math.round((date - Date.now()) / MS_PER_SECOND));
 }
 
 async function toApiError(response: Response): Promise<ApiError> {
@@ -78,12 +68,7 @@ async function toApiError(response: Response): Promise<ApiError> {
   } catch {
     // A gateway error page from Nginx is HTML, not the API's JSON error body.
   }
-  return new ApiError(
-    response.status,
-    code,
-    message,
-    parseRetryAfter(response.headers.get("Retry-After")),
-  );
+  return new ApiError(response.status, code, message);
 }
 
 async function request(path: string, init?: RequestInit): Promise<Response> {
@@ -126,10 +111,7 @@ export function newIdempotencyKey(): string {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-export async function submitJob(
-  mediaUrl: string,
-  idempotencyKey: string,
-): Promise<AcceptedJob> {
+export async function submitJob(mediaUrl: string, idempotencyKey: string): Promise<AcceptedJob> {
   // The session call sets the session and csrftoken cookies a submission needs.
   await request("/api/session/", { method: "POST", headers: JSON_HEADERS, body: "{}" });
   return requestJson<AcceptedJob>("/api/jobs/", {
@@ -168,5 +150,7 @@ export async function downloadCaptions(jobId: string, token: string | null): Pro
   document.body.append(link);
   link.click();
   link.remove();
-  window.setTimeout(() => URL.revokeObjectURL(objectUrl), OBJECT_URL_LIFETIME_MS);
+  window.setTimeout(() => {
+    URL.revokeObjectURL(objectUrl);
+  }, OBJECT_URL_LIFETIME_MS);
 }

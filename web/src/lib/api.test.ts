@@ -89,7 +89,6 @@ describe("error handling", () => {
       status: 429,
       code: "TOO_MANY_UNFINISHED_JOBS",
       message: "Too many active jobs.",
-      retryAfterSeconds: null,
     });
   });
 
@@ -100,32 +99,6 @@ describe("error handling", () => {
   ])("falls back to the status for an unexpected error body %j", async (body, status) => {
     stubFetch(() => json(body, status));
     await expect(listJobs()).rejects.toMatchObject({ code: "HTTP_500", message: "" });
-  });
-
-  it("reads Retry-After in seconds", async () => {
-    stubFetch(() => apiError(429, "RATE", "Slow down.", { "Retry-After": "120" }));
-    await expect(listJobs()).rejects.toMatchObject({ retryAfterSeconds: 120 });
-  });
-
-  it("reads Retry-After as a date", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-12-03T10:00:00Z"));
-    stubFetch(() =>
-      apiError(429, "RATE", "Slow down.", { "Retry-After": "Thu, 03 Dec 2026 10:05:00 GMT" }),
-    );
-    await expect(listJobs()).rejects.toMatchObject({ retryAfterSeconds: 300 });
-  });
-
-  it("never reports a negative wait for a Retry-After date in the past", async () => {
-    stubFetch(() =>
-      apiError(429, "RATE", "Slow down.", { "Retry-After": "Thu, 03 Dec 2020 10:05:00 GMT" }),
-    );
-    await expect(listJobs()).rejects.toMatchObject({ retryAfterSeconds: 0 });
-  });
-
-  it("ignores an unreadable Retry-After", async () => {
-    stubFetch(() => apiError(429, "RATE", "Slow down.", { "Retry-After": "soon" }));
-    await expect(listJobs()).rejects.toMatchObject({ retryAfterSeconds: null });
   });
 
   it("raises NetworkError when the request cannot be sent", async () => {
@@ -179,7 +152,7 @@ describe("downloadCaptions", () => {
     const createObjectURL = vi.fn(() => "blob:captions");
     const revokeObjectURL = vi.fn();
     vi.stubGlobal("URL", Object.assign(URL, { createObjectURL, revokeObjectURL }));
-    const clicked: Array<{ href: string; download: string }> = [];
+    const clicked: { href: string; download: string }[] = [];
     vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
       this: HTMLAnchorElement,
     ) {

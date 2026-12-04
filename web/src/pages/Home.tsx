@@ -1,163 +1,280 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useRef, useState, type RefObject, type SubmitEvent } from "react";
+import { Link, useNavigate } from "react-router";
 
 import { Banner } from "../components/Banner";
 import { Icon } from "../components/Icon";
-import { JobRow, type DownloadState } from "../components/JobRow";
-import {
-  ApiError,
-  downloadCaptions,
-  isUnfinished,
-  listJobs,
-  newIdempotencyKey,
-  submitJob,
-  type JobSummary,
-} from "../lib/api";
-import { formatRetry } from "../lib/format";
-import { Link, navigate } from "../lib/router";
+import { JobRow } from "../components/JobRow";
+import { ApiError, isUnfinished, listJobs, newIdempotencyKey, submitJob } from "../lib/api";
+import { HTTP_STATUS } from "../lib/httpStatus";
+import { JOBS_QUERY_KEY, pollWhile } from "../lib/queries";
 import { saveToken, tokenFromHash } from "../lib/tokens";
-import { usePolling } from "../lib/usePolling";
-import { checkYoutubeUrl } from "../lib/youtubeUrl";
 
 // Long enough to read or hear "Job created" before the tracking page opens.
 export const REDIRECT_DELAY_MS = 1_200;
 // How often "6 min ago" is recalculated while the page stays open.
 const CLOCK_REFRESH_MS = 60_000;
-
-const HTTP_BAD_REQUEST = 400;
-const HTTP_CONFLICT = 409;
-const HTTP_TOO_MANY_REQUESTS = 429;
+const INVALID_URL_MESSAGE = "Enter a supported public YouTube video URL.";
 // Nginx answers with these when Django is down or overloaded.
-const HTTP_UNAVAILABLE = new Set([502, 503, 504]);
+const UNAVAILABLE_STATUSES = new Set<number>([
+  HTTP_STATUS.BAD_GATEWAY,
+  HTTP_STATUS.SERVICE_UNAVAILABLE,
+  HTTP_STATUS.GATEWAY_TIMEOUT,
+]);
 
-type Submit =
-  | { kind: "idle" | "submitting" | "invalid" | "playlist" | "capacity" | "error" }
-  | { kind: "success"; trackingUrl: string }
-  | { kind: "ratelimit"; message: string; retryAfterSeconds: number | null };
+type Rejection =
+  | { kind: "capacity" | "error" }
+  | { kind: "invalid"; message: string }
+  | { kind: "ratelimit"; message: string };
 
-function rejection(error: unknown): Submit {
+function rejection(error: Error): Rejection {
   if (error instanceof ApiError) {
-    if (error.status === HTTP_TOO_MANY_REQUESTS) {
-      return {
-        kind: "ratelimit",
-        message: error.message,
-        retryAfterSeconds: error.retryAfterSeconds,
-      };
+    if (error.status === HTTP_STATUS.TOO_MANY_REQUESTS) {
+      return { kind: "ratelimit", message: error.message };
     }
-    if (HTTP_UNAVAILABLE.has(error.status)) return { kind: "capacity" };
-    if (error.status === HTTP_BAD_REQUEST && error.code === "INVALID_MEDIA_URL") {
-      return { kind: "invalid" };
+    if (UNAVAILABLE_STATUSES.has(error.status)) return { kind: "capacity" };
+    // The server is the one place that decides which links are supported.
+    if (error.status === HTTP_STATUS.BAD_REQUEST && error.code === "INVALID_MEDIA_URL") {
+      return { kind: "invalid", message: error.message || INVALID_URL_MESSAGE };
     }
   }
   return { kind: "error" };
 }
 
-function RateLimitBanner({ submit }: { submit: Extract<Submit, { kind: "ratelimit" }> }) {
-  const retry =
-    submit.retryAfterSeconds === null ? null : formatRetry(submit.retryAfterSeconds, new Date());
+function SubmitFeedback({
+  rejected,
+  trackingUrl,
+}: {
+  rejected: Rejection | null;
+  trackingUrl: string | undefined;
+}) {
+  if (trackingUrl) {
+    return (
+      <Banner tone="success" icon="check" role="status" title="Job created">
+        Opening the tracking page… <Link to={trackingUrl}>Open it now</Link>
+      </Banner>
+    );
+  }
+  switch (rejected?.kind) {
+    case "ratelimit":
+      return (
+        <Banner tone="warning" icon="clock" role="alert" title="Too many videos in progress">
+          {rejected.message || "Wait for one of your videos to finish before submitting another."}{" "}
+          Your link was not submitted.
+        </Banner>
+      );
+    case "capacity":
+      return (
+        <Banner tone="warning" icon="alert" role="alert" title="The service is busy right now">
+          Many videos are being captioned at the moment, so your link was not submitted. Please try
+          again in a few minutes.
+        </Banner>
+      );
+    case "error":
+      return (
+        <Banner tone="warning" icon="alert" role="alert" title="We couldn’t submit your video">
+          Something went wrong while sending your link. Check your connection and try again.
+        </Banner>
+      );
+    default:
+      return null;
+  }
+}
+
+/** The line under the field: an error, the busy notice, or the usual hint. */
+function FieldMessage({ busy, fieldError }: { busy: boolean; fieldError: string | null }) {
+  if (fieldError) {
+    return (
+      <p id="yt-err" className="field-error field-error-strong" role="alert">
+        <Icon name="alert" />
+        {fieldError}
+      </p>
+    );
+  }
+  return busy ? (
+    <p id="yt-hint" className="hint" role="status">
+      Submitting your video. This usually takes a few seconds.
+    </p>
+  ) : (
+    <p id="yt-hint" className="hint">
+      One video per submission. Playlists and private videos aren’t supported.
+    </p>
+  );
+}
+
+interface UrlFormProps {
+  url: string;
+  busy: boolean;
+  fieldError: string | null;
+  input: RefObject<HTMLInputElement | null>;
+  onChange: (url: string) => void;
+  onSubmit: (event: SubmitEvent<HTMLFormElement>) => void;
+}
+
+function UrlForm({ url, busy, fieldError, input, onChange, onSubmit }: UrlFormProps) {
   return (
-    <Banner tone="warning" icon="clock" role="alert" title="Too many videos in progress">
-      {submit.message || "Wait for one of your videos to finish before submitting another."} Your
-      link was not submitted.
-      {retry && (
-        <>
-          {" "}
-          Try again after <strong>{retry.time}</strong>, in about {retry.minutes}{" "}
-          {retry.minutes === 1 ? "minute" : "minutes"}.
-        </>
+    <form className="card submit-form" aria-labelledby="h-submit" noValidate onSubmit={onSubmit}>
+      <label htmlFor="yt-url">YouTube video URL</label>
+      <div className="submit-row">
+        <input
+          id="yt-url"
+          ref={input}
+          className={fieldError ? "url-input url-input-error" : "url-input"}
+          type="url"
+          inputMode="url"
+          autoComplete="off"
+          spellCheck={false}
+          placeholder="https://www.youtube.com/watch?v=…"
+          value={url}
+          readOnly={busy}
+          aria-invalid={fieldError ? true : undefined}
+          aria-describedby={fieldError ? "yt-err" : "yt-hint"}
+          onChange={(event) => {
+            onChange(event.target.value);
+          }}
+        />
+        <button
+          type="submit"
+          className={busy ? "button button-primary button-busy" : "button button-primary"}
+          aria-disabled={busy || undefined}
+          aria-busy={busy || undefined}
+        >
+          {busy && <Icon name="spinner" />}
+          {busy ? "Submitting…" : "Generate captions"}
+        </button>
+      </div>
+
+      <FieldMessage busy={busy} fieldError={fieldError} />
+    </form>
+  );
+}
+
+function RecentJobs() {
+  const [now, setNow] = useState(() => new Date());
+  const jobsQuery = useQuery({
+    queryKey: JOBS_QUERY_KEY,
+    queryFn: listJobs,
+    refetchInterval: pollWhile((jobs) => jobs.some((job) => isUnfinished(job.status))),
+  });
+  const jobs = jobsQuery.data;
+
+  useEffect(() => {
+    const clock = window.setInterval(() => {
+      setNow(new Date());
+    }, CLOCK_REFRESH_MS);
+    return () => {
+      window.clearInterval(clock);
+    };
+  }, []);
+
+  return (
+    <section className="recent" aria-labelledby="h-jobs">
+      <h2 id="h-jobs">Your recent jobs</h2>
+      <p className="recent-note">
+        <span className="recent-note-icon">
+          <Icon name="info" />
+        </span>
+        <span>
+          This list is saved in this browser only. To get back to a job from another device, save
+          its tracking link. Statuses update automatically.
+        </span>
+      </p>
+
+      {jobsQuery.isError && (
+        <p className="hint" role="status">
+          {jobs === undefined
+            ? "Can’t load your recent jobs right now. We’ll try again automatically."
+            : "Can’t refresh these statuses right now. We’ll try again automatically."}
+        </p>
       )}
-    </Banner>
+      {jobs && jobs.length > 0 && (
+        <ul className="job-list" role="list" aria-label="Recent jobs">
+          {jobs.map((job) => (
+            <li key={job.job_id}>
+              <JobRow job={job} now={now} />
+            </li>
+          ))}
+        </ul>
+      )}
+      {jobs?.length === 0 && (
+        <div className="empty">
+          <span className="empty-icon">
+            <Icon name="inbox" size={40} />
+          </span>
+          <p className="empty-title">No jobs yet</p>
+          <p className="empty-body">
+            Videos you submit from this browser will appear here with their status and download
+            link.
+          </p>
+        </div>
+      )}
+    </section>
   );
 }
 
 export function Home() {
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const [url, setUrl] = useState(
     () => new URLSearchParams(window.location.search).get("url") ?? "",
   );
-  const [submit, setSubmit] = useState<Submit>({ kind: "idle" });
-  const [jobs, setJobs] = useState<JobSummary[] | null>(null);
-  const [now, setNow] = useState(() => new Date());
-  const [downloads, setDownloads] = useState<Record<string, DownloadState>>({});
-
   const input = useRef<HTMLInputElement>(null);
-  const redirect = useRef<number | undefined>(undefined);
   // Reused when the same link is retried, so a lost response cannot create a second job.
   const pendingKey = useRef<{ url: string; key: string } | null>(null);
 
-  const mounted = useRef(true);
-  const downloading = useRef(new Set<string>());
-
-  useEffect(() => {
-    document.title = "ScribeAR Captions";
-    mounted.current = true;
-    const clock = window.setInterval(() => setNow(new Date()), CLOCK_REFRESH_MS);
-    return () => {
-      mounted.current = false;
-      window.clearInterval(clock);
-      window.clearTimeout(redirect.current);
-    };
-  }, []);
-
-  const showJobs = useCallback((list: JobSummary[]) => {
-    setJobs(list);
-    setNow(new Date());
-    return list.some((job) => isUnfinished(job.status));
-  }, []);
-  const polling = usePolling(listJobs, showJobs);
-
-  const busy = submit.kind === "submitting";
-  const fieldError = submit.kind === "invalid" || submit.kind === "playlist";
-
-  const onSubmit = async (event: FormEvent) => {
-    event.preventDefault();
-    if (busy || submit.kind === "success") return;
-
-    const checked = checkYoutubeUrl(url);
-    if (!checked.ok) {
-      setSubmit({ kind: checked.reason });
-      input.current?.focus();
-      return;
-    }
-    if (pendingKey.current?.url !== checked.url) {
-      pendingKey.current = { url: checked.url, key: newIdempotencyKey() };
-    }
-
-    setSubmit({ kind: "submitting" });
-    try {
-      const accepted = await submitJob(checked.url, pendingKey.current.key);
+  const submission = useMutation({
+    mutationFn: ({ link, key }: { link: string; key: string }) => submitJob(link, key),
+    onSuccess: (accepted) => {
       pendingKey.current = null;
       const token = tokenFromHash(new URL(accepted.tracking_url, window.location.origin).hash);
       if (token) saveToken(accepted.job_id, token);
-      // The user may have opened another page while the request was in flight.
-      if (!mounted.current) return;
-      setSubmit({ kind: "success", trackingUrl: accepted.tracking_url });
-      redirect.current = window.setTimeout(
-        () => navigate(accepted.tracking_url),
-        REDIRECT_DELAY_MS,
-      );
-    } catch (error) {
-      if (!mounted.current) return;
-      // The job may exist even though its response was lost, so reload the list.
-      polling.checkNow();
-      const rejected = rejection(error);
-      setSubmit(rejected);
-      if (rejected.kind === "invalid") input.current?.focus();
+    },
+    // The job may exist even though its response was lost, so reload the list.
+    onError: () => {
+      void queryClient.invalidateQueries({ queryKey: JOBS_QUERY_KEY });
+    },
+  });
+  const trackingUrl = submission.data?.tracking_url;
+  const rejected = submission.error ? rejection(submission.error) : null;
+  const fieldError = rejected?.kind === "invalid" ? rejected.message : null;
+
+  useEffect(() => {
+    document.title = "ScribeAR Captions";
+  }, []);
+
+  // Leaving the page before the delay cancels the redirect.
+  useEffect(() => {
+    if (!trackingUrl) return undefined;
+    const redirect = window.setTimeout(() => {
+      void navigate(trackingUrl);
+    }, REDIRECT_DELAY_MS);
+    return () => {
+      window.clearTimeout(redirect);
+    };
+  }, [trackingUrl, navigate]);
+
+  const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (submission.isPending || trackingUrl) return;
+    const link = url.trim();
+    if (pendingKey.current?.url !== link) {
+      pendingKey.current = { url: link, key: newIdempotencyKey() };
     }
+    submission.mutate(
+      { link, key: pendingKey.current.key },
+      // Callbacks passed to mutate are skipped once the user has left the page.
+      {
+        onError: (error) => {
+          if (rejection(error).kind === "invalid") input.current?.focus();
+        },
+      },
+    );
   };
 
-  const onDownload = async (jobId: string) => {
-    // A double click must not fetch and save the same file twice.
-    if (downloading.current.has(jobId)) return;
-    downloading.current.add(jobId);
-    let outcome: DownloadState;
-    try {
-      // The list belongs to this browser session, so its cookie authorizes the download.
-      await downloadCaptions(jobId, null);
-    } catch (error) {
-      // 409 means the job completed but its caption file is no longer stored.
-      outcome = error instanceof ApiError && error.status === HTTP_CONFLICT ? "expired" : "error";
-    }
-    downloading.current.delete(jobId);
-    setDownloads((current) => ({ ...current, [jobId]: outcome }));
+  const onChange = (value: string) => {
+    setUrl(value);
+    // The message described the old text, so it goes once that changes.
+    if (fieldError) submission.reset();
   };
 
   return (
@@ -170,135 +287,17 @@ export function Home() {
             public videos work.
           </p>
         </div>
-
-        {submit.kind === "ratelimit" && <RateLimitBanner submit={submit} />}
-        {submit.kind === "capacity" && (
-          <Banner tone="warning" icon="alert" role="alert" title="The service is busy right now">
-            Many videos are being captioned at the moment, so your link was not submitted. Please
-            try again in a few minutes.
-          </Banner>
-        )}
-        {submit.kind === "error" && (
-          <Banner tone="warning" icon="alert" role="alert" title="We couldn’t submit your video">
-            Something went wrong while sending your link. Check your connection and try again.
-          </Banner>
-        )}
-        {submit.kind === "success" && (
-          <Banner tone="success" icon="check" role="status" title="Job created">
-            Opening the tracking page… <Link to={submit.trackingUrl}>Open it now</Link>
-          </Banner>
-        )}
-
-        <form className="card submit-form" aria-labelledby="h-submit" noValidate onSubmit={onSubmit}>
-          <label htmlFor="yt-url">YouTube video URL</label>
-          <div className="submit-row">
-            <input
-              id="yt-url"
-              ref={input}
-              className={fieldError ? "url-input url-input-error" : "url-input"}
-              type="url"
-              inputMode="url"
-              autoComplete="off"
-              spellCheck={false}
-              placeholder="https://www.youtube.com/watch?v=…"
-              value={url}
-              readOnly={busy}
-              aria-invalid={fieldError || undefined}
-              aria-describedby={fieldError ? "yt-err" : "yt-hint"}
-              onChange={(event) => {
-                setUrl(event.target.value);
-                // The message described the old text, so it goes once that changes.
-                if (fieldError) setSubmit({ kind: "idle" });
-              }}
-            />
-            <button
-              type="submit"
-              className={busy ? "button button-primary button-busy" : "button button-primary"}
-              aria-disabled={busy || undefined}
-              aria-busy={busy || undefined}
-            >
-              {busy && <Icon name="spinner" />}
-              {busy ? "Submitting…" : "Generate captions"}
-            </button>
-          </div>
-
-          {busy && (
-            <p id="yt-hint" className="hint" role="status">
-              Submitting your video. This usually takes a few seconds.
-            </p>
-          )}
-          {!busy && !fieldError && (
-            <p id="yt-hint" className="hint">
-              One video per submission. Playlists and private videos aren’t supported.
-            </p>
-          )}
-          {submit.kind === "invalid" && (
-            <p id="yt-err" className="field-error field-error-strong" role="alert">
-              <Icon name="alert" />
-              Enter a supported public YouTube video URL.
-            </p>
-          )}
-          {submit.kind === "playlist" && (
-            <div id="yt-err" className="field-error" role="alert">
-              <Icon name="alert" />
-              <span>
-                <strong>This is a playlist link.</strong>{" "}
-                <span className="text-ink">
-                  Playlists aren’t supported. Open one video from the playlist on YouTube and paste
-                  its link instead.
-                </span>
-              </span>
-            </div>
-          )}
-        </form>
+        <SubmitFeedback rejected={rejected} trackingUrl={trackingUrl} />
+        <UrlForm
+          url={url}
+          busy={submission.isPending}
+          fieldError={fieldError}
+          input={input}
+          onChange={onChange}
+          onSubmit={onSubmit}
+        />
       </section>
-
-      <section className="recent" aria-labelledby="h-jobs">
-        <h2 id="h-jobs">Your recent jobs</h2>
-        <p className="recent-note">
-          <span className="recent-note-icon">
-            <Icon name="info" />
-          </span>
-          <span>
-            This list is saved in this browser only. To get back to a job from another device, save
-            its tracking link. Statuses update automatically.
-          </span>
-        </p>
-
-        {polling.failing && (
-          <p className="hint" role="status">
-            {jobs === null
-              ? "Can’t load your recent jobs right now. We’ll try again automatically."
-              : "Can’t refresh these statuses right now. We’ll try again automatically."}
-          </p>
-        )}
-        {jobs !== null && jobs.length > 0 && (
-          <ul className="job-list" role="list" aria-label="Recent jobs">
-            {jobs.map((job) => (
-              <li key={job.job_id}>
-                <JobRow
-                  job={job}
-                  now={now}
-                  download={downloads[job.job_id]}
-                  onDownload={(jobId) => void onDownload(jobId)}
-                />
-              </li>
-            ))}
-          </ul>
-        )}
-        {jobs !== null && jobs.length === 0 && (
-          <div className="empty">
-            <span className="empty-icon">
-              <Icon name="inbox" size={40} />
-            </span>
-            <p className="empty-title">No jobs yet</p>
-            <p className="empty-body">
-              Videos you submit from this browser will appear here with their status and download
-              link.
-            </p>
-          </div>
-        )}
-      </section>
+      <RecentJobs />
     </main>
   );
 }

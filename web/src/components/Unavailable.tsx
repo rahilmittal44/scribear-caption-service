@@ -1,4 +1,4 @@
-import { Link } from "../lib/router";
+import { Link } from "react-router";
 import { Icon, type IconName } from "./Icon";
 
 /** A centered card for a job or page that cannot be shown. */

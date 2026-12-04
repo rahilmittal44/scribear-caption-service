@@ -11,7 +11,7 @@ export function initialTheme(): Theme {
   } catch {
     // Fall through to the system preference when storage is blocked.
   }
-  return window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 }
 
 export function useTheme(): { theme: Theme; toggleTheme: () => void } {

@@ -29,7 +29,9 @@ describe("tracking tokens", () => {
     vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
       throw new Error("blocked");
     });
-    expect(() => saveToken("a", "token-a")).not.toThrow();
+    expect(() => {
+      saveToken("a", "token-a");
+    }).not.toThrow();
     expect(getToken("a")).toBeNull();
   });
 

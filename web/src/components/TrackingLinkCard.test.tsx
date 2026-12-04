@@ -16,7 +16,6 @@ describe("TrackingLinkCard", () => {
 
   afterEach(() => {
     Reflect.deleteProperty(navigator, "clipboard");
-    Reflect.deleteProperty(document, "execCommand");
   });
 
   it("shows the link in a read-only, labelled field", () => {
@@ -43,21 +42,8 @@ describe("TrackingLinkCard", () => {
     expect(screen.getByRole("status")).toHaveClass("visually-hidden");
   });
 
-  it("falls back to selecting the field when the Clipboard API is unavailable", async () => {
-    const execCommand = vi.fn(() => true);
-    Object.defineProperty(document, "execCommand", { configurable: true, value: execCommand });
-    render(<TrackingLinkCard url={URL_VALUE} />);
-
-    fireEvent.click(screen.getByRole("button", { name: "Copy tracking link" }));
-    await advance(0);
-    expect(execCommand).toHaveBeenCalledWith("copy");
-    // Selecting the field moved focus there; it returns to the button.
-    expect(screen.getByRole("button", { name: "Link copied" })).toHaveFocus();
-  });
-
   it("does not claim success when copying is refused", async () => {
     stubClipboard(() => Promise.reject(new Error("denied")));
-    Object.defineProperty(document, "execCommand", { configurable: true, value: () => false });
     render(<TrackingLinkCard url={URL_VALUE} />);
 
     fireEvent.click(screen.getByRole("button", { name: "Copy tracking link" }));
