@@ -12,10 +12,12 @@ permissions:
 env:
   COVERAGE_VERSION: '7.10.7'
   # Branch coverage minimums, set just below the baselines measured on main
-  # (API 81.80%, captioning 59.50%, worker 87.80%). Raise them when coverage improves.
+  # (API 81.80%, captioning 59.50%, worker 87.80%, frontend 98.58%). Raise them
+  # when coverage improves.
   API_COVERAGE_MIN_PERCENT: '81'
   CAPTIONING_COVERAGE_MIN_PERCENT: '59'
   WORKER_COVERAGE_MIN_PERCENT: '87'
+  FRONTEND_COVERAGE_MIN_PERCENT: '98'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
@@ -93,7 +95,7 @@ jobs:
             --omit '*/migrations/*,*/tests/*' --fail-under "$API_COVERAGE_MIN_PERCENT"
       - name: Check website and API
         run: |
-          curl --fail --silent --show-error http://127.0.0.1:8080/ | grep -F '<title>ScribeAR</title>'
+          curl --fail --silent --show-error http://127.0.0.1:8080/ | grep -F '<title>ScribeAR Captions</title>'
           curl --fail --silent --show-error http://127.0.0.1:8080/api/health/ | python3 -c 'import json, sys; assert json.load(sys.stdin) == {"status": "ok"}'
       - name: Show service logs on failure
         if: failure()
@@ -196,8 +198,77 @@ jobs:
         if: always()
         run: docker compose down --volumes
 
+  frontend:
+    name: Frontend
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: Lint and type-check
+        run: |
+          npm run lint
+          npm run typecheck
+      - name: Test frontend with branch coverage
+        env:
+          # Keep colour codes out of the report copied into the run summary.
+          NO_COLOR: '1'
+        run: |
+          # The report counts every file under web/src, including unimported ones.
+          # Write to a file instead of piping to tee, which would hide a failure.
+          status=0
+          npm run coverage -- --coverage.thresholds.branches="$FRONTEND_COVERAGE_MIN_PERCENT" \
+            > "$RUNNER_TEMP/frontend-coverage.txt" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/frontend-coverage.txt"
+          exit "$status"
+      - name: Publish frontend branch coverage
+        if: ${{ always() }}
+        run: |
+          {
+            echo '## Frontend branch coverage'
+            echo '```text'
+            sed -n '/Coverage report from/,$p' "$RUNNER_TEMP/frontend-coverage.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Build and start website and backend
+        working-directory: .
+        run: |
+          cp .env.example .env
+          docker compose up --build --detach --wait --wait-timeout 120 web
+      - name: Test the website in a browser
+        run: |
+          npx playwright install --with-deps chromium
+          npm run e2e
+      - name: Keep browser traces and screenshots on failure
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-results
+          path: web/test-results
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Show service logs on failure
+        if: ${{ failure() }}
+        working-directory: .
+        run: docker compose logs --no-color
+      - name: Stop services
+        if: ${{ always() }}
+        working-directory: .
+        run: docker compose down --volumes
+
   smoke:
-    needs: [lint, django, caption]
+    needs: [lint, django, caption, frontend]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -207,7 +278,9 @@ jobs:
           LINT_RESULT: ${{ needs.lint.result }}
           DJANGO_RESULT: ${{ needs.django.result }}
           CAPTION_RESULT: ${{ needs.caption.result }}
+          FRONTEND_RESULT: ${{ needs.frontend.result }}
         run: |
           test "$LINT_RESULT" = success
           test "$DJANGO_RESULT" = success
           test "$CAPTION_RESULT" = success
+          test "$FRONTEND_RESULT" = success

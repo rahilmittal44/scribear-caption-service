@@ -31,6 +31,8 @@ most of them; the rest are checked in review.
 | Worker and queue code | `api/caption_jobs.py`, `api/caption_queue.py` |
 | One-off operations | A management command in `api/management/commands/` |
 | Speech-to-text and WebVTT | `backend/captioning/` |
+| Website pages and components | `web/src/pages/`, `web/src/components/` |
+| Website API client, polling, and URL checks | `web/src/lib/` |
 
 ## Django patterns
 
@@ -109,6 +111,10 @@ most of them; the rest are checked in review.
 - Docker scripts that exercise real workers, Redis, or FFmpeg go in
   `backend/tests/smoke/`. Add a step to `.github/workflows/ci.yml` for each
   new script.
+- Website unit tests go beside the code in `web/src/` as `<module>.test.ts(x)`.
+  Browser tests that need the running stack go in `web/e2e/`.
+- `web/src/lib/youtubeUrl.ts` mirrors `api/validators.py`. Change both
+  together, with matching test cases.
 - Use fixed Lumen responses in automated tests. Ask before making live calls
   that consume quota.
 - CI fails if branch coverage drops below the minimums in
@@ -132,7 +138,7 @@ most of them; the rest are checked in review.
    ```
 
    For worker or queue changes, also run the smoke scripts listed in the
-   README.
+   README. For website changes, run the website checks listed in the README.
 4. Read the diff before handing it off. Fill in the pull request template:
    what changed, which checks passed, and what remains unverified.
 5. Read the relevant code and check `git status` before editing. Preserve
