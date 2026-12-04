@@ -223,9 +223,10 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - name: Install dependencies
         run: npm ci
-      - name: Lint and type-check
+      - name: Lint, format check and type-check
         run: |
           npm run lint
+          npm run format:check
           npm run typecheck
       - name: Test frontend with branch coverage
         env:
