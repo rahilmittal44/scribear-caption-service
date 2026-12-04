@@ -1,11 +1,23 @@
-import { useEffect, useRef } from "react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { useEffect, useRef, useState } from "react";
+import {
+  Outlet,
+  RouterProvider,
+  ScrollRestoration,
+  useLocation,
+  useParams,
+  type DataRouter,
+  type RouteObject,
+} from "react-router";
 
 import { Header } from "./components/Header";
 import { Unavailable } from "./components/Unavailable";
-import { matchRoute, useHash, usePathname } from "./lib/router";
+import { createQueryClient } from "./lib/queries";
 import { useTheme } from "./lib/theme";
 import { Home } from "./pages/Home";
 import { Track } from "./pages/Track";
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function NotFound() {
   useEffect(() => {
@@ -20,24 +32,19 @@ function NotFound() {
   );
 }
 
-function Page({ pathname, hash }: { pathname: string; hash: string }) {
-  const route = matchRoute(pathname);
-  switch (route.page) {
-    case "home":
-      return <Home />;
-    case "track":
-      // The key restarts the page for another job, or when a link with a
-      // different token is pasted over the address of the same job.
-      return <Track key={`${route.jobId}${hash}`} jobId={route.jobId} />;
-    case "notfound":
-      return <NotFound />;
-  }
+function TrackRoute() {
+  const { jobId = "" } = useParams();
+  const { hash } = useLocation();
+  // A malformed ID can never match a job, so the page skips the request.
+  const validId = UUID.test(jobId) ? jobId.toLowerCase() : null;
+  // The key restarts the page for another job, or when a link with a
+  // different token is pasted over the address of the same job.
+  return <Track key={`${validId}${hash}`} jobId={validId} />;
 }
 
-export function App() {
+function Layout() {
   const { theme, toggleTheme } = useTheme();
-  const pathname = usePathname();
-  const hash = useHash();
+  const { pathname, hash } = useLocation();
   const firstPage = useRef(true);
 
   // A page swap without a reload leaves focus on a link that no longer exists.
@@ -54,7 +61,28 @@ export function App() {
   return (
     <>
       <Header theme={theme} onToggleTheme={toggleTheme} />
-      <Page pathname={pathname} hash={hash} />
+      <Outlet />
+      <ScrollRestoration />
     </>
+  );
+}
+
+export const routes: RouteObject[] = [
+  {
+    element: <Layout />,
+    children: [
+      { index: true, element: <Home /> },
+      { path: "jobs/:jobId", element: <TrackRoute /> },
+      { path: "*", element: <NotFound /> },
+    ],
+  },
+];
+
+export function App({ router }: { router: DataRouter }) {
+  const [queryClient] = useState(createQueryClient);
+  return (
+    <QueryClientProvider client={queryClient}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>
   );
 }

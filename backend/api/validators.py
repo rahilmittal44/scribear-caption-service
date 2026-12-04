@@ -16,6 +16,12 @@ YOUTUBE_HOSTS = frozenset(
 YOUTU_BE_HOSTS = frozenset({"youtu.be", "www.youtu.be"})
 VIDEO_PATH_PREFIXES = frozenset({"shorts", "live", "embed"})
 INVALID_MEDIA_URL_MESSAGE = "Enter a supported public YouTube video URL."
+PLAYLIST_MEDIA_URL_MESSAGE = (
+    "This is a playlist link. Open one video from the playlist on YouTube and "
+    "paste its link instead."
+)
+# Links copied from some apps or typed by hand leave out the scheme.
+DEFAULT_URL_PREFIX = "https://"
 validate_http_url = URLValidator(schemes=["http", "https"])
 
 
@@ -46,12 +52,22 @@ def _extract_video_id(parsed) -> str | None:
     return None
 
 
+def _is_playlist(parsed) -> bool:
+    host = (parsed.hostname or "").lower()
+    query = parse_qs(parsed.query)
+    return (
+        host in YOUTUBE_HOSTS | YOUTU_BE_HOSTS and "list" in query and "v" not in query
+    )
+
+
 def normalize_youtube_url(raw_url: object) -> str:
     """Validate a public YouTube video URL and return its canonical watch URL."""
     if not isinstance(raw_url, str):
         raise InvalidMediaUrlError(INVALID_MEDIA_URL_MESSAGE)
 
     candidate = raw_url.strip()
+    if "://" not in candidate:
+        candidate = DEFAULT_URL_PREFIX + candidate
     try:
         validate_http_url(candidate)
         parsed = urlsplit(candidate)
@@ -63,6 +79,8 @@ def normalize_youtube_url(raw_url: object) -> str:
 
     video_id = _extract_video_id(parsed)
     if video_id is None or not YOUTUBE_VIDEO_ID_RE.fullmatch(video_id):
+        if _is_playlist(parsed):
+            raise InvalidMediaUrlError(PLAYLIST_MEDIA_URL_MESSAGE)
         raise InvalidMediaUrlError(INVALID_MEDIA_URL_MESSAGE)
 
     return f"https://www.youtube.com/watch?v={video_id}"

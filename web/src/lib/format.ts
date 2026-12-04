@@ -35,11 +35,3 @@ export function formatSubmitted(iso: string, now: Date): string {
 export function displayUrl(url: string): string {
   return url.replace(/^https?:\/\/(www\.)?/, "");
 }
-
-/** When a Retry-After delay ends, as a clock time and whole minutes from now. */
-export function formatRetry(seconds: number, now: Date): { time: string; minutes: number } {
-  return {
-    time: formatClock(new Date(now.getTime() + seconds * MS_PER_SECOND)),
-    minutes: Math.max(1, Math.ceil(seconds / SECONDS_PER_MINUTE)),
-  };
-}

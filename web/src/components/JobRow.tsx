@@ -1,20 +1,15 @@
+import { Link } from "react-router";
+
 import type { JobSummary } from "../lib/api";
 import { displayUrl, formatSubmitted } from "../lib/format";
-import { Link } from "../lib/router";
 import { getToken, trackingPath } from "../lib/tokens";
+import { useCaptionDownload } from "../lib/useCaptionDownload";
 import { Badge } from "./Badge";
 import { Icon } from "./Icon";
 
-export type DownloadState = "expired" | "error" | undefined;
-
-interface JobRowProps {
-  job: JobSummary;
-  now: Date;
-  download: DownloadState;
-  onDownload: (jobId: string) => void;
-}
-
-export function JobRow({ job, now, download, onDownload }: JobRowProps) {
+export function JobRow({ job, now }: { job: JobSummary; now: Date }) {
+  // The list belongs to this browser session, so its cookie authorizes the download.
+  const download = useCaptionDownload(job.job_id, null);
   const reason = job.status === "failed" ? job.error?.message : undefined;
   return (
     <div className="job-row">
@@ -26,7 +21,7 @@ export function JobRow({ job, now, download, onDownload }: JobRowProps) {
         <div className="job-row-meta">
           <span>Submitted {formatSubmitted(job.created_at, now)}</span>
           {reason && <span className="text-failed">{reason}</span>}
-          {download === "error" && (
+          {download.state === "error" && (
             <span className="text-failed" role="alert">
               Download failed. Try again.
             </span>
@@ -38,18 +33,18 @@ export function JobRow({ job, now, download, onDownload }: JobRowProps) {
           <Badge status={job.status} />
         </div>
         <div className="job-row-action">
-          {job.status === "completed" && download !== "expired" && (
+          {job.status === "completed" && download.state !== "expired" && (
             <button
               type="button"
               className="button button-primary button-small"
-              onClick={() => onDownload(job.job_id)}
+              onClick={download.start}
             >
               <Icon name="download" />
               Download .vtt
               <span className="visually-hidden"> for {displayUrl(job.media_url)}</span>
             </button>
           )}
-          {job.status === "completed" && download === "expired" && (
+          {job.status === "completed" && download.state === "expired" && (
             <button type="button" className="button button-expired button-small" disabled>
               <Icon name="hourglass" />
               Captions expired

@@ -1,4 +1,4 @@
-import { Link } from "../lib/router";
+import { Link } from "react-router";
 import type { Theme } from "../lib/theme";
 import { Icon } from "./Icon";
 
@@ -14,7 +14,12 @@ export function Header({ theme, onToggleTheme }: { theme: Theme; onToggleTheme: 
           <span className="wordmark-divider" />
           <span className="wordmark-product">Captions</span>
         </Link>
-        <button type="button" className="theme-toggle" aria-pressed={isDark} onClick={onToggleTheme}>
+        <button
+          type="button"
+          className="theme-toggle"
+          aria-pressed={isDark}
+          onClick={onToggleTheme}
+        >
           <Icon name={isDark ? "sun" : "moon"} />
           <span className="theme-toggle-label">{isDark ? "Light theme" : "Dark theme"}</span>
         </button>

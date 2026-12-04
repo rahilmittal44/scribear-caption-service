@@ -1,4 +1,4 @@
-import { displayUrl, formatClock, formatRetry, formatSubmitted } from "./format";
+import { displayUrl, formatClock, formatSubmitted } from "./format";
 
 const NOW = new Date(2026, 11, 3, 10, 46);
 const at = (...parts: [number, number, number, number, number]) => new Date(...parts).toISOString();
@@ -25,9 +25,7 @@ describe("formatSubmitted", () => {
 
   it("treats an hour-old job from before midnight as yesterday", () => {
     const justAfterMidnight = new Date(2026, 11, 3, 0, 30);
-    expect(formatSubmitted(at(2026, 11, 2, 23, 15), justAfterMidnight)).toBe(
-      "yesterday, 11:15 PM",
-    );
+    expect(formatSubmitted(at(2026, 11, 2, 23, 15), justAfterMidnight)).toBe("yesterday, 11:15 PM");
   });
 
   it("returns nothing for an unreadable date", () => {
@@ -39,15 +37,5 @@ describe("displayUrl", () => {
   it("drops the scheme and www", () => {
     expect(displayUrl("https://www.youtube.com/watch?v=abc")).toBe("youtube.com/watch?v=abc");
     expect(displayUrl("http://youtu.be/abc")).toBe("youtu.be/abc");
-  });
-});
-
-describe("formatRetry", () => {
-  it("gives the clock time and rounds minutes up", () => {
-    expect(formatRetry(18 * 60 + 1, NOW)).toEqual({ time: "11:04 AM", minutes: 19 });
-  });
-
-  it("never says zero minutes", () => {
-    expect(formatRetry(0, NOW)).toEqual({ time: "10:46 AM", minutes: 1 });
   });
 });

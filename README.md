@@ -53,7 +53,9 @@ Finishing a job frees a slot, and a retry can still retrieve an existing job.
 
 ## Website
 
-The website in `web/` is a React app built with Vite. The `web` image builds
+The website in `web/` is a React app built with Vite. It uses TanStack Query
+for API data and polling, React Router for pages, and lucide-react for icons.
+The `web` image builds
 it and Nginx serves the result, so `docker compose up --build` is enough to
 see a change. It has two pages:
 
@@ -80,7 +82,7 @@ backend follow-up:
 | --- | --- | --- |
 | Video titles | The API has no title | Shows the video URL |
 | Video URL on the tracking page | `GET /api/jobs/<job_id>/` omits `media_url` | Shown only in the browser that submitted the job, from the session's list |
-| Hourly rate limit with `Retry-After` | `429` only for too many unfinished jobs | Shows the server's message, and a retry time when `Retry-After` is sent |
+| Hourly rate limit with `Retry-After` | `429` only for too many unfinished jobs | Shows the server's message |
 | "Captions expired" flag | The download returns `409` once the file is gone | Shows the expired state after a download attempt |
 | Expired job page | `410` is never returned | Handled if the API starts returning it |
 | Failure reasons such as "video is private" | One generic captioning error | Shows the API's `error.message` |
@@ -95,6 +97,10 @@ Three more choices differ from the mockups on purpose:
   is on unfinished jobs and not on submissions per hour.
 - A submission that fails for any other reason shows "We couldn’t submit your
   video". The mockups had no state for it.
+
+The server alone decides which links it accepts. The website sends the link
+as typed and shows the reason from a `400 INVALID_MEDIA_URL`, such as the
+playlist message from `api/validators.py`.
 
 A tracking page tries the token in its link, then the token this browser
 saved, then the session cookie alone. The API rejects a wrong token even when
@@ -172,7 +178,7 @@ CI runs on pull requests and pushes to `main`.
 | Lint | Ruff, GitHub Actions syntax, secrets in git history, and the resolved Compose configuration |
 | Django + PostgreSQL | Schema migration drift, jobs API tests, and the website and API health checks |
 | RQ + Redis smoke | Caption generation, concurrent duplicate delivery, crash recovery, retry exhaustion, and draining a 25-job backlog |
-| Frontend | ESLint, TypeScript, website unit tests, and browser tests against the Compose stack |
+| Frontend | ESLint, Prettier, TypeScript, website unit tests, and browser tests against the Compose stack |
 | smoke | All four checks passed |
 
 A repository ruleset protects `main`:
@@ -246,6 +252,7 @@ Run the website checks from `web/`:
 ```sh
 npm ci
 npm run lint
+npm run format:check
 npm run typecheck
 npm run coverage
 docker compose up --build --detach --wait web

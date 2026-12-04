@@ -38,12 +38,10 @@ export const TRACK_COPY: Record<TrackView, { headline: string; description: stri
   },
 };
 
-export const CONNECTION_DESCRIPTION: Record<"queued" | "processing", string> = {
-  queued:
-    "Last known status: queued. Your captions will be ready to download here once we can reconnect.",
-  processing:
-    "Last known status: processing. Your captions will be ready to download here once we can reconnect.",
-};
+/** Shown while the server cannot be reached, in place of the status description. */
+export function connectionDescription(status: JobStatus): string {
+  return `Last known status: ${status}. Your captions will be ready to download here once we can reconnect.`;
+}
 
 const LABELS = ["Queued", "Processing", "Completed"] as const;
 type StepState = Omit<Step, "label">;
@@ -56,11 +54,7 @@ function stepStates(view: TrackView): [StepState, StepState, StepState] {
     case "queued":
       return [{ tone: "current", icon: "clock", sub: "Waiting", current: true }, TODO, TODO];
     case "processing":
-      return [
-        DONE,
-        { tone: "current", icon: "process", sub: "In progress", current: true },
-        TODO,
-      ];
+      return [DONE, { tone: "current", icon: "process", sub: "In progress", current: true }, TODO];
     case "failed":
       return [
         DONE,
