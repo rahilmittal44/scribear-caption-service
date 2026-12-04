@@ -259,16 +259,22 @@ npm run e2e
 ## Updating build dependencies
 
 The backend image installs the exact Linux runtime versions in
-`backend/requirements.txt`. To refresh these from the direct dependencies, run
-the following from the repository root with uv installed.
+`backend/requirements.txt`. `backend/.python-version` records the Python version
+they are compiled for; keep it in step with the Dockerfile's base image. To
+refresh the pins from the direct dependencies in `backend/requirements.in`, run
+the following from the repository root with uv installed:
 
 ```sh
-uv pip compile backend/requirements.in --python-version 3.12 --python-platform linux --upgrade -o backend/requirements.txt
+uv pip compile backend/requirements.in --python-version "$(cat backend/.python-version)" --python-platform linux --no-header --no-annotate --no-strip-extras --upgrade -o backend/requirements.txt
 ```
 
-Dependabot does not regenerate `requirements.txt` the way this command does and
-can drop indirect dependencies. On a Dependabot pip pull request, check out its
-branch, run the command above without `--upgrade`, and push the result.
+Leave out `--upgrade` to resolve again while keeping the current pins. CI runs
+that resolution and fails if `requirements.txt` is missing or has extra pins.
+
+Dependabot regenerates the pins with pip-compile and reads
+`backend/.python-version` to choose the Python version. Without that file it
+used its newest Python, where some dependencies such as `typing-extensions`
+don't apply, and dropped them.
 
 For Docker image updates, use the official tag's multi-platform index digest so
 both Apple Silicon and Linux AMD64 can build it. For checkout updates, verify the
