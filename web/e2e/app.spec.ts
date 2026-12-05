@@ -20,6 +20,8 @@ async function submit(page: Page, url = VIDEO_URL) {
   await page.getByLabel("YouTube video URL").fill(url);
   await page.getByRole("button", { name: "Generate captions" }).click();
   await page.waitForURL(JOB_PAGE);
+  // Tests that cut the connection need the job loaded first.
+  await expect(page.getByText(/^Checks automatically · Last checked/)).toBeVisible();
   const [, jobId = "", token = ""] = JOB_PAGE.exec(page.url()) ?? [];
   return { jobId, token, trackingUrl: page.url() };
 }
