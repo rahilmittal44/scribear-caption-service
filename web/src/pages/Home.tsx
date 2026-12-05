@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState, type RefObject, type SubmitEvent } from "react";
+import { useRef, useState, type RefObject, type SubmitEvent } from "react";
 import { useNavigate } from "react-router";
 
 import { Banner } from "../components/Banner";
@@ -186,10 +186,6 @@ export function Home() {
   const rejected = submission.error ? rejection(submission.error) : null;
   const fieldError = rejected?.kind === "invalid" ? rejected.message : null;
 
-  useEffect(() => {
-    document.title = "ScribeAR Captions";
-  }, []);
-
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (submission.isPending) return;
@@ -219,6 +215,7 @@ export function Home() {
 
   return (
     <main className="page page-home" tabIndex={-1}>
+      <title>ScribeAR Captions</title>
       <section className="submit" aria-labelledby="h-submit">
         <div className="intro">
           <h1 id="h-submit">Caption a YouTube video</h1>

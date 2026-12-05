@@ -6,28 +6,7 @@
     <title>ScribeAR Captions</title>
     <!-- There is no icon file. This stops the browser fetching the app as /favicon.ico. -->
     <link rel="icon" href="data:," />
-    <script>
-      // Set the theme before the first paint so a dark-theme visitor sees no light
-      // flash. Keep the storage key and rule in step with src/lib/theme.ts. The
-      // CSP in default.conf allows this script by hash: src/csp.test.ts checks it.
-      (function () {
-        var saved = null;
-        try {
-          saved = localStorage.getItem("scribear.theme");
-        } catch (error) {
-          /* storage blocked */
-        }
-        var known = saved === "dark" || saved === "light";
-        var dark = known ? saved === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
-        document.documentElement.dataset.theme = dark ? "dark" : "light";
-      })();
-    </script>
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      rel="stylesheet"
-      href="https://fonts.googleapis.com/css2?family=Montserrat:wght@600;700;800&family=Source+Sans+3:wght@400;600;700&family=Source+Code+Pro:wght@400;600&display=swap"
-    />
+    <script src="/theme.js"></script>
   </head>
   <body>
     <div id="root"></div>
