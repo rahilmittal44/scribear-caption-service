@@ -66,7 +66,10 @@ it and Nginx serves the result, so `docker compose up --build` is enough to
 see a change. It has two pages:
 
 - `/` submits a YouTube link and lists the browser session's recent jobs from
-  `GET /api/jobs/`.
+  `GET /api/jobs/`. Each row links to the job's tracking page, so a lost
+  tracking link can be found again in the same browser. The session cookie
+  lasts 14 days from the last visit (`SCRIBEAR_SESSION_COOKIE_MAX_AGE`), and
+  every response renews it.
 - `/jobs/<job_id>#token=<token>` is the tracking page. It polls
   `GET /api/jobs/<job_id>/` every 5 seconds until the job completes or fails,
   and downloads the VTT from `GET /api/jobs/<job_id>/result/`.

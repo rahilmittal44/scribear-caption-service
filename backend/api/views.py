@@ -1,5 +1,6 @@
 import json
 from functools import wraps
+from http import HTTPStatus
 from urllib.parse import urlencode
 
 from django.conf import settings
@@ -58,7 +59,9 @@ def _require_json(request) -> None:
     # HTML form cannot post to these endpoints.
     if request.content_type != "application/json":
         raise ApiError(
-            "UNSUPPORTED_MEDIA_TYPE", "Content-Type must be application/json.", 415
+            "UNSUPPORTED_MEDIA_TYPE",
+            "Content-Type must be application/json.",
+            HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
         )
 
 
@@ -67,13 +70,21 @@ def _read_json_object(request) -> dict:
     try:
         payload = json.loads(request.body.decode("utf-8"))
     except RequestDataTooBig:
-        raise ApiError("PAYLOAD_TOO_LARGE", "Request body is too large.", 413) from None
+        raise ApiError(
+            "PAYLOAD_TOO_LARGE",
+            "Request body is too large.",
+            HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+        ) from None
     except (UnicodeDecodeError, json.JSONDecodeError):
         raise ApiError(
-            "INVALID_JSON", "Request body must be valid JSON.", 400
+            "INVALID_JSON", "Request body must be valid JSON.", HTTPStatus.BAD_REQUEST
         ) from None
     if not isinstance(payload, dict):
-        raise ApiError("INVALID_JSON", "Request body must be a JSON object.", 400)
+        raise ApiError(
+            "INVALID_JSON",
+            "Request body must be a JSON object.",
+            HTTPStatus.BAD_REQUEST,
+        )
     return payload
 
 
@@ -87,7 +98,9 @@ def _submission_form(request) -> JobSubmissionForm:
     )
     if not form.is_valid():
         field, errors = next(iter(form.errors.items()))
-        raise ApiError(JobSubmissionForm.ERROR_CODES[field], errors[0], 400)
+        raise ApiError(
+            JobSubmissionForm.ERROR_CODES[field], errors[0], HTTPStatus.BAD_REQUEST
+        )
     return form
 
 
@@ -147,23 +160,27 @@ def _accepted(job: Job) -> JsonResponse:
             "status": job.public_status,
             "tracking_url": _tracking_url(job),
         },
-        status=202,
+        status=HTTPStatus.ACCEPTED,
     )
 
 
 def _get_accessible_job(request, job_id) -> Job:
     job = Job.objects.filter(id=job_id).first()
     if job is None:
-        raise ApiError("JOB_NOT_FOUND", "Job not found.", 404)
+        raise ApiError("JOB_NOT_FOUND", "Job not found.", HTTPStatus.NOT_FOUND)
     if not authorize_job_access(request, job):
         raise ApiError(
-            "FORBIDDEN", "Missing or invalid tracking access for this job.", 403
+            "FORBIDDEN",
+            "Missing or invalid tracking access for this job.",
+            HTTPStatus.FORBIDDEN,
         )
     return job
 
 
 def csrf_failure(request, reason=""):
-    return ApiError("CSRF_FAILED", "Missing or invalid CSRF token.", 403).as_response()
+    return ApiError(
+        "CSRF_FAILED", "Missing or invalid CSRF token.", HTTPStatus.FORBIDDEN
+    ).as_response()
 
 
 @csrf_exempt
@@ -174,7 +191,9 @@ def start_session(request):
     _require_json(request)
     ensure_job_session(request)
     get_token(request)  # Ask Django's middleware to send the CSRF cookie.
-    return HttpResponse(status=204, headers={"Cache-Control": "no-store"})
+    return HttpResponse(
+        status=HTTPStatus.NO_CONTENT, headers={"Cache-Control": "no-store"}
+    )
 
 
 @method_decorator(api_errors, name="dispatch")
@@ -202,7 +221,7 @@ class JobCollectionView(View):
             raise ApiError(
                 "SESSION_REQUIRED",
                 "Start a browser session before submitting a job.",
-                400,
+                HTTPStatus.BAD_REQUEST,
             )
 
         with transaction.atomic():
@@ -216,7 +235,7 @@ class JobCollectionView(View):
                         raise ApiError(
                             "IDEMPOTENCY_KEY_CONFLICT",
                             "Idempotency-Key was already used with a different media_url.",
-                            409,
+                            HTTPStatus.CONFLICT,
                         )
                     return _accepted(existing)
 
@@ -228,7 +247,7 @@ class JobCollectionView(View):
                     "TOO_MANY_UNFINISHED_JOBS",
                     "Too many active jobs for this browser session. "
                     "Wait for a job to finish before submitting another.",
-                    429,
+                    HTTPStatus.TOO_MANY_REQUESTS,
                 )
 
             job = Job.objects.create(
@@ -254,7 +273,9 @@ def job_result(request, job_id):
     caption_path = job.caption_path()
     if caption_path is None:
         raise ApiError(
-            "RESULT_NOT_AVAILABLE", "Captions are not available for this job.", 409
+            "RESULT_NOT_AVAILABLE",
+            "Captions are not available for this job.",
+            HTTPStatus.CONFLICT,
         )
     return FileResponse(
         caption_path.open("rb"),

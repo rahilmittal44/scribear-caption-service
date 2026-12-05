@@ -46,6 +46,9 @@ SESSION_COOKIE_AGE = int(
         str(DEFAULT_SESSION_COOKIE_MAX_AGE_SECONDS),
     )
 )
+# Renew the cookie on every response so its lifetime counts from the last visit.
+# The cookie is the only way back to recent jobs once a tracking link is lost.
+SESSION_SAVE_EVERY_REQUEST = True
 SESSION_COOKIE_SECURE = os.environ.get(
     "SCRIBEAR_SESSION_COOKIE_SECURE", ""
 ).lower() in {"1", "true", "yes"}

@@ -8,7 +8,8 @@
     <link rel="icon" href="data:," />
     <script>
       // Set the theme before the first paint so a dark-theme visitor sees no light
-      // flash. Keep the storage key and rule in step with src/lib/theme.ts.
+      // flash. Keep the storage key and rule in step with src/lib/theme.ts. The
+      // CSP in default.conf allows this script by hash: src/csp.test.ts checks it.
       (function () {
         var saved = null;
         try {
