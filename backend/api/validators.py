@@ -1,20 +1,9 @@
-import re
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from django.core.exceptions import ValidationError
 from django.core.validators import URLValidator
+from yt_dlp.extractor.youtube import YoutubeIE, YoutubeTabIE
 
-YOUTUBE_VIDEO_ID_RE = re.compile(r"[A-Za-z0-9_-]{11}")
-YOUTUBE_HOSTS = frozenset(
-    {
-        "youtube.com",
-        "www.youtube.com",
-        "m.youtube.com",
-        "music.youtube.com",
-    }
-)
-YOUTU_BE_HOSTS = frozenset({"youtu.be", "www.youtu.be"})
-VIDEO_PATH_PREFIXES = frozenset({"shorts", "live", "embed"})
 INVALID_MEDIA_URL_MESSAGE = "Enter a supported public YouTube video URL."
 PLAYLIST_MEDIA_URL_MESSAGE = (
     "This is a playlist link. Open one video from the playlist on YouTube and "
@@ -29,39 +18,25 @@ class InvalidMediaUrlError(ValueError):
     """Raised when a submitted URL is not a supported public YouTube video URL."""
 
 
-def _extract_video_id(parsed) -> str | None:
-    host = (parsed.hostname or "").lower()
-    path_parts = [part for part in parsed.path.split("/") if part]
-
-    if host in YOUTU_BE_HOSTS:
-        # youtu.be/<id>
-        match path_parts:
-            case [video_id]:
-                return video_id
-        return None
-
-    if host in YOUTUBE_HOSTS:
-        match path_parts:
-            # youtube.com/watch?v=<id>
-            case ["watch"]:
-                video_ids = parse_qs(parsed.query).get("v", [])
-                return video_ids[0] if len(video_ids) == 1 else None
-            # youtube.com/shorts/<id>, /live/<id>, /embed/<id>
-            case [prefix, video_id] if prefix in VIDEO_PATH_PREFIXES:
-                return video_id
-    return None
+def _without_playlist(parsed) -> str:
+    # yt-dlp's video extractor leaves any link with list= to its playlist
+    # extractor, even one that names a video. Without list=, it is the video.
+    query = [(key, value) for key, value in parse_qsl(parsed.query) if key != "list"]
+    return urlunsplit(parsed._replace(query=urlencode(query)))
 
 
-def _is_playlist(parsed) -> bool:
-    host = (parsed.hostname or "").lower()
-    query = parse_qs(parsed.query)
-    return (
-        host in YOUTUBE_HOSTS | YOUTU_BE_HOSTS and "list" in query and "v" not in query
-    )
+def _is_playlist(parsed, url: str) -> bool:
+    has_list = any(key == "list" for key, _ in parse_qsl(parsed.query))
+    return has_list and YoutubeTabIE.suitable(url)
 
 
 def normalize_youtube_url(raw_url: object) -> str:
-    """Validate a public YouTube video URL and return its canonical watch URL."""
+    """Validate a public YouTube video URL and return its canonical watch URL.
+
+    yt-dlp, which media acquisition will use to download the video, decides
+    which links name a YouTube video. Only the video ID is kept, so the stored URL always points
+    at youtube.com, whatever link form or mirror the user pasted.
+    """
     if not isinstance(raw_url, str):
         raise InvalidMediaUrlError(INVALID_MEDIA_URL_MESSAGE)
 
@@ -77,9 +52,9 @@ def normalize_youtube_url(raw_url: object) -> str:
     if parsed.username is not None or parsed.password is not None:
         raise InvalidMediaUrlError(INVALID_MEDIA_URL_MESSAGE)
 
-    video_id = _extract_video_id(parsed)
-    if video_id is None or not YOUTUBE_VIDEO_ID_RE.fullmatch(video_id):
-        if _is_playlist(parsed):
+    video_id = YoutubeIE.get_temp_id(_without_playlist(parsed))
+    if video_id is None:
+        if _is_playlist(parsed, candidate):
             raise InvalidMediaUrlError(PLAYLIST_MEDIA_URL_MESSAGE)
         raise InvalidMediaUrlError(INVALID_MEDIA_URL_MESSAGE)
 
