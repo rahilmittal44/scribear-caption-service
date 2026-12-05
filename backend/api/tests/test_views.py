@@ -1,433 +1,419 @@
-import json
-import tempfile
 import uuid
-from pathlib import Path
+from http import HTTPStatus
 
-from django.conf import settings
-from django.test import Client, TestCase, override_settings
+import pytest
+from django.conf import settings as django_settings
+from django.test import Client
 
 from api.auth import sign_tracking_token
 from api.models import Job
+from api.tests.helpers import SAMPLE_VTT, VIDEO_URL, post_job, start_session, token_of
+
+pytestmark = pytest.mark.django_db
+
+CANONICAL_VIDEO_URL = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+OTHER_VIDEO_URL = "https://youtu.be/9bZkp7q19f0"
+THIRD_VIDEO_URL = "https://youtu.be/3JZ_D3ELwOQ"
+MAX_KEY_LENGTH = Job._meta.get_field("idempotency_key").max_length
 
 
-class JobsApiTests(TestCase):
-    def setUp(self):
-        self._start_session(self.client)
+def listed_ids(client: Client) -> list[str]:
+    return [job["job_id"] for job in client.get("/api/jobs/").json()["jobs"]]
 
-    def _start_session(self, client: Client):
-        response = client.post(
-            "/api/session/", data={}, content_type="application/json"
-        )
-        self.assertEqual(response.status_code, 204)
-        return response
 
-    def _post_job(
-        self,
-        client: Client,
-        media_url: str,
-        idempotency_key: str | None = None,
-    ):
-        headers = {}
-        csrf_cookie = client.cookies.get(settings.CSRF_COOKIE_NAME)
-        if csrf_cookie is not None:
-            headers["HTTP_X_CSRFTOKEN"] = csrf_cookie.value
-        if idempotency_key is not None:
-            headers["HTTP_IDEMPOTENCY_KEY"] = idempotency_key
-        return client.post(
-            "/api/jobs/",
-            data=json.dumps({"media_url": media_url}),
-            content_type="application/json",
-            **headers,
-        )
+def content(response) -> bytes:
+    return b"".join(response.streaming_content)
 
-    def test_create_job_stores_canonical_url(self):
-        response = self._post_job(
-            self.client,
-            "https://youtu.be/dQw4w9WgXcQ",
-        )
-        self.assertEqual(response.status_code, 202)
-        payload = response.json()
-        self.assertEqual(payload["status"], "queued")
-        self.assertIn("#token=", payload["tracking_url"])
 
-        job_id = payload["job_id"]
-        job = Job.objects.get(id=job_id)
-        self.assertEqual(job.media_url, "https://www.youtube.com/watch?v=dQw4w9WgXcQ")
-        self.assertEqual(job.state, Job.State.QUEUED_ACQUISITION)
+# Submission
 
-    def test_submission_requires_django_csrf_token(self):
-        browser = Client(enforce_csrf_checks=True)
-        setup = self._start_session(browser)
-        self.assertIn(settings.CSRF_COOKIE_NAME, setup.cookies)
-        media_url = "https://youtu.be/dQw4w9WgXcQ"
-        blocked = browser.post(
-            "/api/jobs/", data={"media_url": media_url}, content_type="application/json"
-        )
-        self.assertEqual(blocked.status_code, 403)
-        self.assertEqual(blocked.json()["error"]["code"], "CSRF_FAILED")
-        self.assertEqual(Job.objects.count(), 0)
-        self.assertEqual(self._post_job(browser, media_url).status_code, 202)
 
-    def test_session_setup_sets_cookie_without_creating_job(self):
-        browser = Client(enforce_csrf_checks=True)
-        non_json = browser.post("/api/session/", data={"example": "form"})
-        self.assertEqual(non_json.status_code, 415)
-        cookie_name = settings.SESSION_COOKIE_NAME
-        self.assertNotIn(cookie_name, browser.cookies)
-        self.assertIn(cookie_name, self._start_session(browser).cookies)
-        self.assertEqual(Job.objects.count(), 0)
+def test_create_job_stores_canonical_url(browser):
+    response = post_job(browser)
 
-    def test_submit_without_session_creates_no_job(self):
-        browser = Client()
-        for cookie in (None, "invalid"):
-            with self.subTest(cookie=cookie):
-                if cookie is not None:
-                    browser.cookies[settings.SESSION_COOKIE_NAME] = cookie
-                response = self._post_job(
-                    browser, "https://youtu.be/dQw4w9WgXcQ", "submit-1"
-                )
-                self.assertEqual(response.status_code, 400)
-                self.assertEqual(response.json()["error"]["code"], "SESSION_REQUIRED")
-                self.assertEqual(Job.objects.count(), 0)
+    assert response.status_code == HTTPStatus.ACCEPTED
+    assert response.json()["status"] == "queued"
+    assert "#token=" in response.json()["tracking_url"]
+    job = Job.objects.get(id=response.json()["job_id"])
+    assert job.media_url == CANONICAL_VIDEO_URL
+    assert job.state == Job.State.QUEUED_ACQUISITION
 
-    def test_retry_after_lost_first_response_returns_original_job(self):
-        browser = Client(enforce_csrf_checks=True)
-        retrying_browser = Client(enforce_csrf_checks=True)
-        retrying_browser.cookies.update(self._start_session(browser).cookies)
-        media_url = "https://youtu.be/dQw4w9WgXcQ"
 
-        first = self._post_job(browser, media_url, "submit-1")
-        self.assertEqual(first.status_code, 202)
-        # The retrying client only received the session setup response.
-        retry = self._post_job(retrying_browser, media_url, "submit-1")
-        self.assertEqual(retry.status_code, 202)
-        self.assertEqual(retry.json()["job_id"], first.json()["job_id"])
-        self.assertEqual(retry.json()["tracking_url"], first.json()["tracking_url"])
-        self.assertEqual(Job.objects.count(), 1)
-        path, token = retry.json()["tracking_url"].split("#token=", 1)
-        tracked_job = Client().get(f"/api{path}/", HTTP_AUTHORIZATION=f"Bearer {token}")
-        self.assertEqual(tracked_job.status_code, 200)
-        self.assertEqual(tracked_job.json()["job_id"], retry.json()["job_id"])
+def test_submission_requires_django_csrf_token():
+    browser = Client(enforce_csrf_checks=True)
+    assert django_settings.CSRF_COOKIE_NAME in start_session(browser).cookies
 
-        resubmission = self._post_job(retrying_browser, media_url, "submit-2")
-        self.assertEqual(resubmission.status_code, 202)
-        self.assertNotEqual(resubmission.json()["job_id"], first.json()["job_id"])
-        self.assertNotEqual(
-            resubmission.json()["tracking_url"].split("#token=", 1)[1],
-            first.json()["tracking_url"].split("#token=", 1)[1],
-        )
-        self.assertEqual(Job.objects.count(), 2)
-        other_job_id = resubmission.json()["job_id"]
-        wrong_job = Client().get(
-            f"/api/jobs/{other_job_id}/", HTTP_AUTHORIZATION=f"Bearer {token}"
-        )
-        self.assertEqual(wrong_job.status_code, 403)
+    blocked = browser.post(
+        "/api/jobs/", data={"media_url": VIDEO_URL}, content_type="application/json"
+    )
 
-    def test_create_job_rejects_invalid_url_and_non_json(self):
-        non_json = self.client.post("/api/jobs/", data={"media_url": "abc"})
-        self.assertEqual(non_json.status_code, 415)
+    assert blocked.status_code == HTTPStatus.FORBIDDEN
+    assert blocked.json()["error"]["code"] == "CSRF_FAILED"
+    assert not Job.objects.exists()
+    assert post_job(browser).status_code == HTTPStatus.ACCEPTED
 
-        bad_url = self._post_job(
-            self.client, "https://www.youtube.com/playlist?list=PL123"
-        )
-        self.assertEqual(bad_url.status_code, 400)
-        self.assertEqual(bad_url.json()["error"]["code"], "INVALID_MEDIA_URL")
-        self.assertEqual(Job.objects.count(), 0)
 
-    def test_rejects_malformed_json_bodies(self):
-        cases = {
-            b"\xff\xfe": "Request body must be valid JSON.",
-            b"{not json": "Request body must be valid JSON.",
-            b'["https://youtu.be/dQw4w9WgXcQ"]': "Request body must be a JSON object.",
-        }
-        for body, message in cases.items():
-            with self.subTest(body=body):
-                response = self.client.post(
-                    "/api/jobs/", data=body, content_type="application/json"
-                )
-                self.assertEqual(response.status_code, 400)
-                self.assertEqual(
-                    response.json(),
-                    {"error": {"code": "INVALID_JSON", "message": message}},
-                )
-        self.assertEqual(Job.objects.count(), 0)
+def test_session_setup_sets_cookie_without_creating_job():
+    browser = Client(enforce_csrf_checks=True)
 
-    def test_rejects_missing_media_url(self):
-        response = self.client.post(
-            "/api/jobs/", data={}, content_type="application/json"
-        )
-        self.assertEqual(response.status_code, 400)
-        self.assertEqual(
-            response.json()["error"],
-            {
-                "code": "INVALID_MEDIA_URL",
-                "message": "Enter a supported public YouTube video URL.",
-            },
-        )
+    non_json = browser.post("/api/session/", data={"example": "form"})
 
-    def test_rejects_blank_or_oversized_idempotency_key(self):
-        too_long = "k" * (Job._meta.get_field("idempotency_key").max_length + 1)
-        for key in ("   ", too_long):
-            with self.subTest(key=key):
-                response = self._post_job(
-                    self.client, "https://youtu.be/dQw4w9WgXcQ", idempotency_key=key
-                )
-                self.assertEqual(response.status_code, 400)
-                self.assertEqual(
-                    response.json()["error"]["code"], "INVALID_IDEMPOTENCY_KEY"
-                )
-        self.assertEqual(Job.objects.count(), 0)
+    assert non_json.status_code == HTTPStatus.UNSUPPORTED_MEDIA_TYPE
+    assert django_settings.SESSION_COOKIE_NAME not in browser.cookies
+    assert django_settings.SESSION_COOKIE_NAME in start_session(browser).cookies
+    assert not Job.objects.exists()
 
-    def test_jobs_collection_allows_only_get_and_post(self):
-        for method in ("head", "put", "delete"):
-            with self.subTest(method=method):
-                response = getattr(self.client, method)("/api/jobs/")
-                self.assertEqual(response.status_code, 405)
 
-    def test_oversized_body_returns_json_413(self):
-        response = self.client.post(
-            "/api/jobs/",
-            data=b"x" * (settings.DATA_UPLOAD_MAX_MEMORY_SIZE + 1),
-            content_type="application/json",
-        )
-        self.assertEqual(response.status_code, 413)
-        self.assertEqual(response.json()["error"]["code"], "PAYLOAD_TOO_LARGE")
-        self.assertEqual(Job.objects.count(), 0)
+@pytest.mark.parametrize(
+    "cookie", [None, "invalid"], ids=["no cookie", "forged cookie"]
+)
+def test_submit_without_session_creates_no_job(client, cookie):
+    if cookie is not None:
+        client.cookies[django_settings.SESSION_COOKIE_NAME] = cookie
 
-    @override_settings(SCRIBEAR_MAX_UNFINISHED_JOBS_PER_SESSION=1)
-    def test_idempotency_replay_and_conflict(self):
-        first = self._post_job(
-            self.client,
-            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-            idempotency_key="submit-1",
-        )
-        self.assertEqual(first.status_code, 202)
-        job_id = first.json()["job_id"]
+    response = post_job(client, idempotency_key="submit-1")
 
-        # Replaying with the same key and equivalent URL succeeds even at cap.
-        replay = self._post_job(
-            self.client,
-            "https://youtu.be/dQw4w9WgXcQ",
-            idempotency_key="submit-1",
-        )
-        self.assertEqual(replay.status_code, 202)
-        self.assertEqual(replay.json()["job_id"], job_id)
-        self.assertEqual(Job.objects.count(), 1)
+    assert response.status_code == HTTPStatus.BAD_REQUEST
+    assert response.json()["error"]["code"] == "SESSION_REQUIRED"
+    assert not Job.objects.exists()
 
-        # Reusing the same key with a different video conflicts.
-        conflict = self._post_job(
-            self.client,
-            "https://www.youtube.com/watch?v=9bZkp7q19f0",
-            idempotency_key="submit-1",
-        )
-        self.assertEqual(conflict.status_code, 409)
-        self.assertEqual(conflict.json()["error"]["code"], "IDEMPOTENCY_KEY_CONFLICT")
 
-    def test_recent_jobs_are_isolated_per_session(self):
-        client_a = Client()
-        client_b = Client()
+def test_retry_after_lost_first_response_returns_original_job():
+    browser = Client(enforce_csrf_checks=True)
+    retrying_browser = Client(enforce_csrf_checks=True)
+    retrying_browser.cookies.update(start_session(browser).cookies)
 
-        empty = client_a.get("/api/jobs/")
-        self.assertEqual(empty.status_code, 200)
-        self.assertEqual(empty.json(), {"jobs": []})
+    first = post_job(browser, idempotency_key="submit-1")
+    # The retrying client only received the session setup response.
+    retry = post_job(retrying_browser, idempotency_key="submit-1")
 
-        self._start_session(client_a)
-        self._start_session(client_b)
-        res_a = self._post_job(client_a, "https://youtu.be/dQw4w9WgXcQ")
-        res_b = self._post_job(client_b, "https://youtu.be/9bZkp7q19f0")
+    assert first.status_code == retry.status_code == HTTPStatus.ACCEPTED
+    assert retry.json() == first.json()
+    assert Job.objects.count() == 1
+    tracking_path = retry.json()["tracking_url"].split("#", 1)[0]
+    tracked = Client().get(
+        f"/api{tracking_path}/", headers={"Authorization": f"Bearer {token_of(retry)}"}
+    )
+    assert tracked.status_code == HTTPStatus.OK
+    assert tracked.json()["job_id"] == retry.json()["job_id"]
 
-        list_a = client_a.get("/api/jobs/").json()["jobs"]
-        list_b = client_b.get("/api/jobs/").json()["jobs"]
+    resubmission = post_job(retrying_browser, idempotency_key="submit-2")
 
-        self.assertEqual([item["job_id"] for item in list_a], [res_a.json()["job_id"]])
-        self.assertEqual([item["job_id"] for item in list_b], [res_b.json()["job_id"]])
+    assert resubmission.status_code == HTTPStatus.ACCEPTED
+    assert resubmission.json()["job_id"] != first.json()["job_id"]
+    assert token_of(resubmission) != token_of(first)
+    assert Job.objects.count() == 2
+    # One job's token does not open another job.
+    wrong_job = Client().get(
+        f"/api/jobs/{resubmission.json()['job_id']}/",
+        headers={"Authorization": f"Bearer {token_of(first)}"},
+    )
+    assert wrong_job.status_code == HTTPStatus.FORBIDDEN
 
-    def test_each_visit_renews_session_cookie_and_keeps_jobs(self):
-        job_id = self._post_job(self.client, "https://youtu.be/dQw4w9WgXcQ").json()[
-            "job_id"
-        ]
-        listing = self.client.get("/api/jobs/")
-        renewed = listing.cookies[settings.SESSION_COOKIE_NAME]
-        self.assertEqual(renewed["max-age"], settings.SESSION_COOKIE_AGE)
-        self.assertEqual([item["job_id"] for item in listing.json()["jobs"]], [job_id])
 
-    def test_job_detail_authorizes_bearer_or_session_cookie(self):
-        create_res = self._post_job(self.client, "https://youtu.be/dQw4w9WgXcQ")
-        job_id = create_res.json()["job_id"]
-        token = create_res.json()["tracking_url"].split("#token=", 1)[1]
+def test_rejects_non_json_and_playlist_links(browser):
+    non_json = browser.post("/api/jobs/", data={"media_url": VIDEO_URL})
+    playlist = post_job(browser, "https://www.youtube.com/playlist?list=PL123")
 
-        # Same browser session without Authorization header is allowed.
-        same_session = self.client.get(f"/api/jobs/{job_id}/")
-        self.assertEqual(same_session.status_code, 200)
-        self.assertEqual(same_session.json()["status"], "queued")
+    assert non_json.status_code == HTTPStatus.UNSUPPORTED_MEDIA_TYPE
+    assert playlist.status_code == HTTPStatus.BAD_REQUEST
+    assert playlist.json()["error"]["code"] == "INVALID_MEDIA_URL"
+    assert not Job.objects.exists()
 
-        # Separate browser without token or matching cookie is rejected.
-        anon = Client()
-        forbidden = anon.get(f"/api/jobs/{job_id}/")
-        self.assertEqual(forbidden.status_code, 403)
 
-        # A bad token does not lock out the session that submitted the job...
-        bad_bearer = self.client.get(
-            f"/api/jobs/{job_id}/",
-            HTTP_AUTHORIZATION="Bearer wrong-token",
-        )
-        self.assertEqual(bad_bearer.status_code, 200)
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        pytest.param(b"\xff\xfe", "Request body must be valid JSON.", id="not utf-8"),
+        pytest.param(b"{not json", "Request body must be valid JSON.", id="not json"),
+        pytest.param(
+            b'["x"]', "Request body must be a JSON object.", id="not an object"
+        ),
+    ],
+)
+def test_rejects_malformed_json_bodies(browser, body, message):
+    response = browser.post("/api/jobs/", data=body, content_type="application/json")
 
-        # ...and gives a separate browser nothing.
-        anon_bad_bearer = anon.get(
-            f"/api/jobs/{job_id}/",
-            HTTP_AUTHORIZATION="Bearer wrong-token",
-        )
-        self.assertEqual(anon_bad_bearer.status_code, 403)
+    assert response.status_code == HTTPStatus.BAD_REQUEST
+    assert response.json() == {"error": {"code": "INVALID_JSON", "message": message}}
+    assert not Job.objects.exists()
 
-        # Valid Bearer token works from a separate browser without cookies.
-        with_bearer = anon.get(
-            f"/api/jobs/{job_id}/",
-            HTTP_AUTHORIZATION=f"Bearer {token}",
-        )
-        self.assertEqual(with_bearer.status_code, 200)
-        self.assertEqual(with_bearer.json()["job_id"], job_id)
 
-        # A malformed Authorization header carries no token.
-        for header in (f"Token {token}", f"Bearer {token} extra", "Bearer"):
-            with self.subTest(header=header):
-                malformed = anon.get(f"/api/jobs/{job_id}/", HTTP_AUTHORIZATION=header)
-                self.assertEqual(malformed.status_code, 403)
+def test_rejects_missing_media_url(browser):
+    response = browser.post("/api/jobs/", data={}, content_type="application/json")
 
-        # A download link carries the token in the query string instead.
-        with_query = anon.get(f"/api/jobs/{job_id}/", {"token": token})
-        self.assertEqual(with_query.status_code, 200)
+    assert response.status_code == HTTPStatus.BAD_REQUEST
+    assert response.json()["error"] == {
+        "code": "INVALID_MEDIA_URL",
+        "message": "Enter a supported public YouTube video URL.",
+    }
 
-        # Unknown job ID returns 404.
-        missing = self.client.get(f"/api/jobs/{uuid.uuid4()}/")
-        self.assertEqual(missing.status_code, 404)
 
-    def test_job_list_includes_each_shareable_tracking_link(self):
-        created = self._post_job(self.client, "https://youtu.be/dQw4w9WgXcQ").json()
+@pytest.mark.parametrize(
+    "key", ["   ", "k" * (MAX_KEY_LENGTH + 1)], ids=["blank", "too long"]
+)
+def test_rejects_blank_or_oversized_idempotency_key(browser, key):
+    response = post_job(browser, idempotency_key=key)
 
-        listed = self.client.get("/api/jobs/").json()["jobs"]
+    assert response.status_code == HTTPStatus.BAD_REQUEST
+    assert response.json()["error"]["code"] == "INVALID_IDEMPOTENCY_KEY"
+    assert not Job.objects.exists()
 
-        self.assertEqual(listed[0]["tracking_url"], created["tracking_url"])
-        self.assertIn("#token=", listed[0]["tracking_url"])
 
-    def test_failed_job_exposes_safe_error_only(self):
-        create_res = self._post_job(self.client, "https://youtu.be/dQw4w9WgXcQ")
-        job = Job.objects.get(id=create_res.json()["job_id"])
-        job.state = Job.State.FAILED
-        job.failed_stage = Job.Stage.ACQUISITION
-        job.error_code = "VIDEO_UNAVAILABLE"
-        job.error_message = "This video is unavailable."
-        job.save()
+@pytest.mark.parametrize("method", ["head", "put", "delete"])
+def test_jobs_collection_allows_only_get_and_post(browser, method):
+    response = getattr(browser, method)("/api/jobs/")
 
-        res = self.client.get(f"/api/jobs/{job.id}/")
-        self.assertEqual(res.status_code, 200)
-        self.assertEqual(
-            res.json(),
-            {
-                "job_id": str(job.id),
-                "status": "failed",
-                "tracking_url": f"/jobs/{job.id}#token={sign_tracking_token(job.id)}",
-                "result_url": None,
-                "error": {
-                    "code": "VIDEO_UNAVAILABLE",
-                    "message": "This video is unavailable.",
-                },
-            },
+    assert response.status_code == HTTPStatus.METHOD_NOT_ALLOWED
+
+
+def test_oversized_body_returns_json_413(browser):
+    response = browser.post(
+        "/api/jobs/",
+        data=b"x" * (django_settings.DATA_UPLOAD_MAX_MEMORY_SIZE + 1),
+        content_type="application/json",
+    )
+
+    assert response.status_code == HTTPStatus.REQUEST_ENTITY_TOO_LARGE
+    assert response.json()["error"]["code"] == "PAYLOAD_TOO_LARGE"
+    assert not Job.objects.exists()
+
+
+def test_idempotency_replay_and_conflict(browser, settings):
+    settings.SCRIBEAR_MAX_UNFINISHED_JOBS_PER_SESSION = 1
+    first = post_job(browser, CANONICAL_VIDEO_URL, "submit-1")
+
+    # Replaying with the same key and an equivalent link succeeds even at the limit.
+    replay = post_job(browser, VIDEO_URL, "submit-1")
+    # Reusing the key for a different video conflicts.
+    conflict = post_job(browser, OTHER_VIDEO_URL, "submit-1")
+
+    assert first.status_code == replay.status_code == HTTPStatus.ACCEPTED
+    assert replay.json()["job_id"] == first.json()["job_id"]
+    assert Job.objects.count() == 1
+    assert conflict.status_code == HTTPStatus.CONFLICT
+    assert conflict.json()["error"]["code"] == "IDEMPOTENCY_KEY_CONFLICT"
+
+
+def test_unfinished_job_limit_and_slot_release(browser, settings):
+    settings.SCRIBEAR_MAX_UNFINISHED_JOBS_PER_SESSION = 2
+    first = post_job(browser, VIDEO_URL)
+    assert post_job(browser, OTHER_VIDEO_URL).status_code == HTTPStatus.ACCEPTED
+
+    over_limit = post_job(browser, THIRD_VIDEO_URL)
+
+    assert over_limit.status_code == HTTPStatus.TOO_MANY_REQUESTS
+    assert over_limit.json()["error"]["code"] == "TOO_MANY_UNFINISHED_JOBS"
+    # Completing one job frees a slot.
+    Job.objects.filter(id=first.json()["job_id"]).update(state=Job.State.COMPLETED)
+    assert post_job(browser, THIRD_VIDEO_URL).status_code == HTTPStatus.ACCEPTED
+
+
+def test_completed_jobs_do_not_count_toward_the_limit(browser, settings):
+    jobs_past_the_limit = settings.SCRIBEAR_MAX_UNFINISHED_JOBS_PER_SESSION + 1
+    for _ in range(jobs_past_the_limit):
+        response = post_job(browser)
+        assert response.status_code == HTTPStatus.ACCEPTED
+        Job.objects.filter(id=response.json()["job_id"]).update(
+            state=Job.State.COMPLETED
         )
 
-    def test_result_download_requires_completed_and_safe_path(self):
-        with (
-            tempfile.TemporaryDirectory() as tmpdir,
-            override_settings(SCRIBEAR_DATA_DIR=Path(tmpdir)),
-        ):
-            create_res = self._post_job(self.client, "https://youtu.be/dQw4w9WgXcQ")
-            job_id = create_res.json()["job_id"]
-            token = create_res.json()["tracking_url"].split("#token=", 1)[1]
+    assert Job.objects.count() == jobs_past_the_limit
 
-            # Queued job returns 409.
-            not_ready = self.client.get(f"/api/jobs/{job_id}/result/")
-            self.assertEqual(not_ready.status_code, 409)
 
-            job = Job.objects.get(id=job_id)
-            vtt_dir = Path(tmpdir) / "jobs" / str(job.id)
-            vtt_dir.mkdir(parents=True, exist_ok=True)
-            vtt_file = vtt_dir / f"{job.id}.vtt"
-            vtt_file.write_text("WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHi\n")
+# Listing and session
 
-            job.state = Job.State.COMPLETED
-            job.caption_location = f"jobs/{job.id}/{job.id}.vtt"
-            job.save()
 
-            anon = Client()
-            download = anon.get(
-                f"/api/jobs/{job_id}/result/",
-                HTTP_AUTHORIZATION=f"Bearer {token}",
-            )
-            self.assertEqual(download.status_code, 200)
-            self.assertEqual(download["Content-Type"], "text/vtt; charset=utf-8")
-            self.assertIn(f'filename="{job_id}.vtt"', download["Content-Disposition"])
-            self.assertIn(b"WEBVTT", b"".join(download.streaming_content))
-            detail = anon.get(
-                f"/api/jobs/{job_id}/", HTTP_AUTHORIZATION=f"Bearer {token}"
-            )
-            self.assertEqual(detail.json()["status"], "completed")
-            result_url = detail.json()["result_url"]
-            self.assertTrue(result_url.startswith(f"/api/jobs/{job_id}/result/?token="))
-            # The link alone downloads the file, with no cookie or header.
-            linked = Client().get(result_url)
-            self.assertEqual(linked.status_code, 200)
-            self.assertIn(b"WEBVTT", b"".join(linked.streaming_content))
-            self.assertEqual(
-                detail.json()["tracking_url"], create_res.json()["tracking_url"]
-            )
+def test_recent_jobs_are_isolated_per_session():
+    client_a, client_b = Client(), Client()
+    empty = client_a.get("/api/jobs/")
+    start_session(client_a)
+    start_session(client_b)
 
-            other_job_id = uuid.uuid4()
-            other_file = (
-                Path(tmpdir) / "jobs" / str(other_job_id) / f"{other_job_id}.vtt"
-            )
-            other_file.parent.mkdir()
-            other_file.write_text("WEBVTT\n")
-            for bad_path in (
-                "../../etc/passwd",
-                str(vtt_file),
-                other_file.relative_to(tmpdir).as_posix(),
-            ):
-                job.caption_location = bad_path
-                job.save()
-                blocked = self.client.get(f"/api/jobs/{job_id}/result/")
-                self.assertEqual(blocked.status_code, 409)
+    job_a = post_job(client_a).json()["job_id"]
+    job_b = post_job(client_b, OTHER_VIDEO_URL).json()["job_id"]
 
-            job.caption_location = vtt_file.relative_to(tmpdir).as_posix()
-            job.save()
-            vtt_file.unlink()
-            vtt_file.symlink_to(other_file)
-            blocked = self.client.get(f"/api/jobs/{job_id}/result/")
-            self.assertEqual(blocked.status_code, 409)
+    assert empty.status_code == HTTPStatus.OK
+    assert empty.json() == {"jobs": []}
+    assert listed_ids(client_a) == [job_a]
+    assert listed_ids(client_b) == [job_b]
 
-    @override_settings(SCRIBEAR_MAX_UNFINISHED_JOBS_PER_SESSION=2)
-    def test_unfinished_job_limit_and_slot_release(self):
-        r1 = self._post_job(self.client, "https://youtu.be/dQw4w9WgXcQ")
-        r2 = self._post_job(self.client, "https://youtu.be/9bZkp7q19f0")
-        self.assertEqual(r1.status_code, 202)
-        self.assertEqual(r2.status_code, 202)
 
-        r3 = self._post_job(self.client, "https://youtu.be/3JZ_D3ELwOQ")
-        self.assertEqual(r3.status_code, 429)
-        self.assertEqual(r3.json()["error"]["code"], "TOO_MANY_UNFINISHED_JOBS")
+def test_each_visit_renews_session_cookie_and_keeps_jobs(browser):
+    job_id = post_job(browser).json()["job_id"]
 
-        # Completing one job frees a slot.
-        job = Job.objects.get(id=r1.json()["job_id"])
-        job.state = Job.State.COMPLETED
-        job.save()
+    listing = browser.get("/api/jobs/")
 
-        r4 = self._post_job(self.client, "https://youtu.be/3JZ_D3ELwOQ")
-        self.assertEqual(r4.status_code, 202)
+    renewed = listing.cookies[django_settings.SESSION_COOKIE_NAME]
+    assert renewed["max-age"] == django_settings.SESSION_COOKIE_AGE
+    assert [job["job_id"] for job in listing.json()["jobs"]] == [job_id]
 
-    def test_completed_jobs_do_not_reduce_capacity_for_new_submissions(self):
-        for _ in range(11):
-            response = self._post_job(self.client, "https://youtu.be/dQw4w9WgXcQ")
-            self.assertEqual(response.status_code, 202)
-            Job.objects.filter(id=response.json()["job_id"]).update(
-                state=Job.State.COMPLETED
-            )
-        self.assertEqual(Job.objects.count(), 11)
+
+def test_job_list_includes_each_shareable_tracking_link(browser):
+    created = post_job(browser).json()
+
+    listed = browser.get("/api/jobs/").json()["jobs"]
+
+    assert listed[0]["tracking_url"] == created["tracking_url"]
+
+
+# Access to one job
+
+
+@pytest.mark.parametrize(
+    ("same_browser", "authorization", "expected"),
+    [
+        pytest.param(True, None, HTTPStatus.OK, id="submitting session"),
+        pytest.param(False, None, HTTPStatus.FORBIDDEN, id="other browser"),
+        pytest.param(
+            True, "Bearer wrong", HTTPStatus.OK, id="bad token, submitting session"
+        ),
+        pytest.param(
+            False, "Bearer wrong", HTTPStatus.FORBIDDEN, id="bad token, other browser"
+        ),
+        pytest.param(False, "Bearer {token}", HTTPStatus.OK, id="token, other browser"),
+        pytest.param(False, "Token {token}", HTTPStatus.FORBIDDEN, id="wrong scheme"),
+        pytest.param(
+            False, "Bearer {token} extra", HTTPStatus.FORBIDDEN, id="extra part"
+        ),
+        pytest.param(False, "Bearer", HTTPStatus.FORBIDDEN, id="scheme only"),
+    ],
+)
+def test_job_detail_access(browser, same_browser, authorization, expected):
+    created = post_job(browser)
+    requester = browser if same_browser else Client()
+    headers = {}
+    if authorization is not None:
+        headers["Authorization"] = authorization.format(token=token_of(created))
+
+    response = requester.get(f"/api/jobs/{created.json()['job_id']}/", headers=headers)
+
+    assert response.status_code == expected
+
+
+def test_token_in_query_string_opens_job_without_cookie(browser):
+    created = post_job(browser)
+
+    response = Client().get(
+        f"/api/jobs/{created.json()['job_id']}/", {"token": token_of(created)}
+    )
+
+    assert response.status_code == HTTPStatus.OK
+
+
+def test_unknown_job_returns_404(browser):
+    assert browser.get(f"/api/jobs/{uuid.uuid4()}/").status_code == HTTPStatus.NOT_FOUND
+
+
+def test_failed_job_exposes_safe_error_only(browser):
+    job = Job.objects.get(id=post_job(browser).json()["job_id"])
+    job.state = Job.State.FAILED
+    job.failed_stage = Job.Stage.ACQUISITION
+    job.error_code = "VIDEO_UNAVAILABLE"
+    job.error_message = "This video is unavailable."
+    job.save()
+
+    response = browser.get(f"/api/jobs/{job.id}/")
+
+    assert response.status_code == HTTPStatus.OK
+    assert response.json() == {
+        "job_id": str(job.id),
+        "status": "failed",
+        "tracking_url": f"/jobs/{job.id}#token={sign_tracking_token(job.id)}",
+        "result_url": None,
+        "error": {"code": "VIDEO_UNAVAILABLE", "message": "This video is unavailable."},
+    }
+
+
+# Caption download
+
+
+@pytest.fixture
+def completed(browser, data_dir):
+    """A completed job with its caption file on disk, and the response that created it."""
+    created = post_job(browser)
+    job = Job.objects.get(id=created.json()["job_id"])
+    caption = data_dir / "jobs" / str(job.id) / f"{job.id}.vtt"
+    caption.parent.mkdir(parents=True)
+    caption.write_text(SAMPLE_VTT)
+    job.state = Job.State.COMPLETED
+    job.caption_location = f"jobs/{job.id}/{job.id}.vtt"
+    job.save()
+    return job, created
+
+
+def test_result_is_unavailable_until_completed(browser, data_dir):
+    job_id = post_job(browser).json()["job_id"]
+
+    response = browser.get(f"/api/jobs/{job_id}/result/")
+
+    assert response.status_code == HTTPStatus.CONFLICT
+
+
+def test_result_downloads_with_token_header_or_link_alone(completed):
+    job, created = completed
+    other_browser = Client(headers={"Authorization": f"Bearer {token_of(created)}"})
+
+    download = other_browser.get(f"/api/jobs/{job.id}/result/")
+    detail = other_browser.get(f"/api/jobs/{job.id}/").json()
+    # The link alone downloads the file, with no cookie or header.
+    linked = Client().get(detail["result_url"])
+
+    assert download.status_code == HTTPStatus.OK
+    assert download["Content-Type"] == "text/vtt; charset=utf-8"
+    assert f'filename="{job.id}.vtt"' in download["Content-Disposition"]
+    assert content(download) == SAMPLE_VTT.encode()
+    assert detail["status"] == "completed"
+    assert detail["tracking_url"] == created.json()["tracking_url"]
+    assert detail["result_url"].startswith(f"/api/jobs/{job.id}/result/?token=")
+    assert linked.status_code == HTTPStatus.OK
+    assert content(linked) == SAMPLE_VTT.encode()
+
+
+def _other_jobs_caption(data_dir):
+    other_id = uuid.uuid4()
+    caption = data_dir / "jobs" / str(other_id) / f"{other_id}.vtt"
+    caption.parent.mkdir(parents=True)
+    caption.write_text(SAMPLE_VTT)
+    return caption
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        pytest.param(lambda job, data_dir: "../../etc/passwd", id="parent directory"),
+        pytest.param(
+            lambda job, data_dir: str(
+                data_dir / "jobs" / str(job.id) / f"{job.id}.vtt"
+            ),
+            id="absolute path",
+        ),
+        pytest.param(
+            lambda job, data_dir: _other_jobs_caption(data_dir)
+            .relative_to(data_dir)
+            .as_posix(),
+            id="another job's file",
+        ),
+    ],
+)
+def test_result_refuses_caption_paths_outside_the_job(
+    browser, completed, data_dir, location
+):
+    job, _ = completed
+    job.caption_location = location(job, data_dir)
+    job.save()
+
+    response = browser.get(f"/api/jobs/{job.id}/result/")
+
+    assert response.status_code == HTTPStatus.CONFLICT
+
+
+def test_result_refuses_a_symlinked_caption(browser, completed, data_dir):
+    job, _ = completed
+    caption = data_dir / job.caption_location
+    caption.unlink()
+    caption.symlink_to(_other_jobs_caption(data_dir))
+
+    response = browser.get(f"/api/jobs/{job.id}/result/")
+
+    assert response.status_code == HTTPStatus.CONFLICT

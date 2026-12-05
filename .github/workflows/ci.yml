@@ -10,7 +10,6 @@ permissions:
   contents: read
 
 env:
-  COVERAGE_VERSION: '7.10.7'
   UV_VERSION: '0.13.12'
   # Branch-only coverage minimums (covered branches / all branches), set just
   # below the baselines measured on main. Raise them when coverage improves.
@@ -51,17 +50,19 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/uv-venv"
           "$RUNNER_TEMP/uv-venv/bin/pip" install "uv==$UV_VERSION"
-          # Recompile from requirements.in, keeping the committed pins, and
-          # fail if anything is missing or stale.
-          expected="$RUNNER_TEMP/requirements.txt"
-          cp backend/requirements.txt "$expected"
-          "$RUNNER_TEMP/uv-venv/bin/uv" pip compile backend/requirements.in \
-            --python-version "$(cat backend/.python-version)" --python-platform linux \
-            --no-header --no-annotate --no-strip-extras --quiet -o "$expected"
-          if ! diff -u <(grep -v '^#' backend/requirements.txt) <(grep -v '^#' "$expected"); then
-            echo "::error file=backend/requirements.txt::Pins don't match requirements.in. Run the compile command in the README and commit the result."
-            exit 1
-          fi
+          # Recompile each .in file, keeping the committed pins, and fail if
+          # anything is missing or stale.
+          for name in requirements requirements-dev; do
+            expected="$RUNNER_TEMP/$name.txt"
+            cp "backend/$name.txt" "$expected"
+            "$RUNNER_TEMP/uv-venv/bin/uv" pip compile "backend/$name.in" \
+              --python-version "$(cat backend/.python-version)" --python-platform linux \
+              --no-header --no-annotate --no-strip-extras --quiet -o "$expected"
+            if ! diff -u <(grep -v '^#' "backend/$name.txt") <(grep -v '^#' "$expected"); then
+              echo "::error file=backend/$name.txt::Pins don't match $name.in. Run the compile commands in the README and commit the result."
+              exit 1
+            fi
+          done
       - name: Check GitHub Actions workflows
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7
       - name: Scan git history for secrets
@@ -94,10 +95,11 @@ jobs:
       - name: Test Django jobs API with branch coverage
         run: |
           docker compose exec -T backend python -m venv --system-site-packages /tmp/coverage-venv
-          docker compose exec -T backend /tmp/coverage-venv/bin/pip install "coverage==$COVERAGE_VERSION"
+          docker compose exec -T backend /tmp/coverage-venv/bin/pip install --no-cache-dir --no-deps \
+            -r /dev/stdin < backend/requirements-dev.txt
           docker compose exec -T -e COVERAGE_FILE=/tmp/.coverage backend \
             /tmp/coverage-venv/bin/python -m coverage run --branch --source=api \
-            manage.py test api
+            -m pytest --ds=scribear.settings -p no:cacheprovider api
           docker compose exec -T -e COVERAGE_FILE=/tmp/.coverage backend \
             /tmp/coverage-venv/bin/python -m coverage report --show-missing \
             --omit '*/migrations/*,*/tests/*' > "$RUNNER_TEMP/api-coverage.txt"
@@ -137,10 +139,11 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/coverage-venv"
           coverage="$RUNNER_TEMP/coverage-venv/bin/coverage"
-          "$RUNNER_TEMP/coverage-venv/bin/pip" install "coverage==$COVERAGE_VERSION"
+          "$RUNNER_TEMP/coverage-venv/bin/pip" install --no-deps -r backend/requirements-dev.txt
           export COVERAGE_FILE="$RUNNER_TEMP/captioning.coverage"
+          # Captioning runs without Django, so pytest-django stays off.
           PYTHONPATH=backend "$coverage" run --branch --source=captioning \
-            -m unittest discover -s backend/tests
+            -m pytest -p no:django -p no:cacheprovider backend/tests
           "$coverage" report --show-missing > "$RUNNER_TEMP/captioning-coverage.txt"
           cat "$RUNNER_TEMP/captioning-coverage.txt"
           {
@@ -163,10 +166,10 @@ jobs:
           mkdir -m 777 "$coverage_dir"
           docker compose run --build --rm --no-deps -T \
             -v "$PWD/backend/tests/smoke:/smoke-tests:ro" -v "$coverage_dir:/coverage" \
-            -e PYTHONPATH=/app -e COVERAGE_FILE=/coverage/.coverage \
-            -e COVERAGE_VERSION caption-worker sh -c '
+            -v "$PWD/backend/requirements-dev.txt:/requirements-dev.txt:ro" \
+            -e PYTHONPATH=/app -e COVERAGE_FILE=/coverage/.coverage caption-worker sh -c '
               python -m venv --system-site-packages /tmp/coverage-venv
-              /tmp/coverage-venv/bin/pip install "coverage==$COVERAGE_VERSION"
+              /tmp/coverage-venv/bin/pip install --no-cache-dir --no-deps -r /requirements-dev.txt
               /tmp/coverage-venv/bin/python -m coverage run \
                 --rcfile=/smoke-tests/worker.coveragerc /smoke-tests/caption_worker_smoke.py'
           coverage="$RUNNER_TEMP/coverage-venv/bin/coverage"

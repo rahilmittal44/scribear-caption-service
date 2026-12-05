@@ -1,4 +1,3 @@
-from django.test import SimpleTestCase
 from django.urls import URLPattern, URLResolver, get_resolver
 
 # The session bootstrap runs before the browser has a CSRF cookie. Every other
@@ -15,11 +14,11 @@ def _routes(patterns, prefix=""):
             yield route, pattern
 
 
-class CsrfExemptionTests(SimpleTestCase):
-    def test_only_the_session_bootstrap_is_csrf_exempt(self):
-        exempt = {
-            pattern.name or route
-            for route, pattern in _routes(get_resolver().url_patterns)
-            if getattr(pattern.callback, "csrf_exempt", False)
-        }
-        self.assertEqual(exempt, CSRF_EXEMPT_ROUTES)
+def test_only_the_session_bootstrap_is_csrf_exempt():
+    exempt = {
+        pattern.name or route
+        for route, pattern in _routes(get_resolver().url_patterns)
+        if getattr(pattern.callback, "csrf_exempt", False)
+    }
+
+    assert exempt == CSRF_EXEMPT_ROUTES

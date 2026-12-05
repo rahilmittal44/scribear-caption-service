@@ -51,7 +51,8 @@ def drain_after_restart(queue, data_dir, job_model, fixture):
     assert not queue.started_job_registry.get_job_ids(cleanup=False)
     for job_id, task_id in zip(job_ids, task_ids, strict=True):
         task = queue.fetch_job(task_id)
-        assert task.get_status() == JobStatus.QUEUED and task.args == (job_id,)
+        assert task.get_status() == JobStatus.QUEUED
+        assert task.args == (job_id,)
     print(f"Redis retained all {len(task_ids)} queued tasks in their original order")
 
     context = get_context("fork")
@@ -92,9 +93,8 @@ def drain_after_restart(queue, data_dir, job_model, fixture):
         )
         for job_id, task_id in zip(job_ids, task_ids, strict=True):
             job = job_model.objects.get(pk=job_id)
-            assert (
-                job.state == job_model.State.COMPLETED and job.captioning_attempts == 1
-            ), job_id
+            assert job.state == job_model.State.COMPLETED, job_id
+            assert job.captioning_attempts == 1, job_id
             assert queue.fetch_job(task_id).get_status() == JobStatus.FINISHED
             assert job.caption_location == job.relative_caption_path.as_posix()
             vtt = (data_dir / job.caption_location).read_text()

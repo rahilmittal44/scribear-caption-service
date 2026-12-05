@@ -121,6 +121,10 @@ most of them; the rest are checked in review.
 
 - Every behavior change needs a test. Bug fixes need a test that fails before
   the fix.
+- Write tests as pytest functions with plain `assert`. Use
+  `@pytest.mark.parametrize` for several inputs, fixtures for shared setup,
+  and pytest-django's `settings` fixture to change a setting. Ruff's `PT` rules
+  check this.
 - Django jobs API tests go in `backend/api/tests/`, one `test_<module>.py` per
   module under test, for example `test_views.py` or `test_validators.py`.
 - Captioning unit tests go in `backend/tests/` and must run without Django or
@@ -146,11 +150,12 @@ most of them; the rest are checked in review.
 
    ```sh
    pre-commit run --all-files
-   PYTHONPATH=backend python3 -m unittest discover -s backend/tests
+   PYTHONPATH=backend pytest -p no:django backend/tests
    docker compose up --build --detach --wait backend redis
    docker compose exec -T backend python manage.py check --fail-level WARNING
    docker compose exec -T backend python manage.py makemigrations --check --dry-run
-   docker compose exec -T backend python manage.py test api
+   docker compose exec -T backend sh -c 'python -m venv --system-site-packages /tmp/test-venv && /tmp/test-venv/bin/pip install -q --no-cache-dir --no-deps -r /dev/stdin' < backend/requirements-dev.txt
+   docker compose exec -T backend /tmp/test-venv/bin/pytest --ds=scribear.settings -p no:cacheprovider api
    ```
 
    For worker or queue changes, also run the smoke scripts listed in the

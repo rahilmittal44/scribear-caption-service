@@ -247,7 +247,8 @@ def check_backlog(data_dir):
                     "Worker failed or did not drain the backlog"
                 )
 
-        assert peak.value == BACKLOG_WORKERS and active.value == 0
+        assert peak.value == BACKLOG_WORKERS
+        assert active.value == 0
         assert not queue.get_job_ids(), "Queue still has waiting jobs"
         assert not queue.started_job_registry.get_job_ids(cleanup=False), (
             "Queue still has active jobs"
@@ -261,7 +262,8 @@ def check_backlog(data_dir):
             )
             assert job.caption_location == job.relative_caption_path.as_posix(), job.pk
             output = (data_dir / job.caption_location).read_text()
-            assert output.startswith("WEBVTT\n") and str(job.pk) in output, job.pk
+            assert output.startswith("WEBVTT\n"), job.pk
+            assert str(job.pk) in output, job.pk
         print(
             f"RQ backlog drained {len(jobs)} jobs with {BACKLOG_WORKERS} workers, including late arrivals and a retry"
         )

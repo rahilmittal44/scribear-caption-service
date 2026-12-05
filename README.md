@@ -212,7 +212,8 @@ Run the container checks from the repo root:
 ```sh
 docker compose -p scribear-check up --build --detach --wait backend redis
 docker compose -p scribear-check exec -T backend python manage.py makemigrations --check --dry-run
-docker compose -p scribear-check exec -T backend python manage.py test api
+docker compose -p scribear-check exec -T backend sh -c 'python -m venv --system-site-packages /tmp/test-venv && /tmp/test-venv/bin/pip install -q --no-cache-dir --no-deps -r /dev/stdin' < backend/requirements-dev.txt
+docker compose -p scribear-check exec -T backend /tmp/test-venv/bin/pytest --ds=scribear.settings -p no:cacheprovider api
 docker compose -p scribear-check exec -T backend python - < backend/tests/smoke/container_smoke.py
 docker compose -p scribear-check run --build --rm --no-deps -T caption-worker python - < backend/tests/smoke/caption_worker_smoke.py
 docker compose -p scribear-check down --volumes
@@ -221,7 +222,9 @@ docker compose -p scribear-check down --volumes
 These commands use a separate Compose project with disposable volumes. Keep
 its regular caption worker stopped while running the smoke test, since the
 test starts its own workers. The test uses fixed transcription responses.
-Django creates and removes a separate database for its API suite.
+pytest-django creates and removes a separate database for the API suite. The
+test tools are pinned in `backend/requirements-dev.txt` and installed next to
+the image's packages, so the deployed image stays free of them.
 
 The Actions run summary includes branch coverage reports for the Django API
 suite, the captioning unit tests, the RQ worker code that the Redis smoke
@@ -243,8 +246,12 @@ kill or restart processes, so they run without coverage.
 Tests live in five places:
 
 - `backend/api/tests/`: Django jobs API tests, one `test_<module>.py` per
-  module under test. `manage.py test api` runs them against PostgreSQL.
-- `backend/tests/`: captioning unit tests that run without Django or Docker.
+  module under test, written as pytest functions. pytest-django runs them
+  against PostgreSQL. Shared fixtures are in `conftest.py`, request helpers in
+  `helpers.py`.
+- `backend/tests/`: captioning unit tests that run without Django or Docker:
+  `PYTHONPATH=backend pytest -p no:django backend/tests` after installing
+  `backend/requirements-dev.txt`.
 - `backend/tests/smoke/`: Docker scripts that exercise real workers, Redis,
   and FFmpeg. CI runs each one explicitly, so add a step to
   `.github/workflows/ci.yml` for a new smoke script.
@@ -280,10 +287,13 @@ the following from the repository root with uv installed:
 
 ```sh
 uv pip compile backend/requirements.in --python-version "$(cat backend/.python-version)" --python-platform linux --no-header --no-annotate --no-strip-extras --upgrade -o backend/requirements.txt
+uv pip compile backend/requirements-dev.in --python-version "$(cat backend/.python-version)" --python-platform linux --no-header --no-annotate --no-strip-extras --upgrade -o backend/requirements-dev.txt
 ```
 
+`requirements-dev.in` lists the test tools (pytest, pytest-django, coverage)
+and is constrained by `requirements.txt`, so compile the runtime pins first.
 Leave out `--upgrade` to resolve again while keeping the current pins. CI runs
-that resolution and fails if `requirements.txt` is missing or has extra pins.
+that resolution and fails if either file is missing pins or has extra ones.
 
 Dependabot regenerates the pins with pip-compile and reads
 `backend/.python-version` to choose the Python version. Without that file it
