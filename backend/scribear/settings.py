@@ -1,8 +1,10 @@
-import os
-from pathlib import Path
+from .environment import Environment
 
-SECRET_KEY = os.environ["DJANGO_SECRET_KEY"]
-ALLOWED_HOSTS = os.environ["DJANGO_ALLOWED_HOSTS"].split(",")
+# Lowercase, so Django does not expose it as a setting.
+env = Environment()
+
+SECRET_KEY = env.django_secret_key.get_secret_value()
+ALLOWED_HOSTS = env.django_allowed_hosts.split(",")
 INSTALLED_APPS = [
     "api",
 ]
@@ -17,10 +19,6 @@ MIDDLEWARE = [
     "django.middleware.csrf.CsrfViewMiddleware",
 ]
 CONNECT_TIMEOUT_SECONDS = 3
-SECONDS_PER_DAY = 60 * 60 * 24
-DEFAULT_SESSION_COOKIE_MAX_AGE_SECONDS = 14 * SECONDS_PER_DAY
-DEFAULT_MAX_UNFINISHED_JOBS_PER_SESSION = 5
-DEFAULT_RECENT_JOBS_LIMIT = 50
 KIBIBYTE = 1024
 DATA_UPLOAD_MAX_MEMORY_SIZE = 16 * KIBIBYTE
 CSRF_FAILURE_VIEW = "api.views.csrf_failure"
@@ -28,41 +26,27 @@ CSRF_FAILURE_VIEW = "api.views.csrf_failure"
 DATABASES = {
     "default": {
         "ENGINE": "django.db.backends.postgresql",
-        "HOST": os.environ["POSTGRES_HOST"],
-        "NAME": os.environ["POSTGRES_DB"],
-        "USER": os.environ["POSTGRES_USER"],
-        "PASSWORD": os.environ["POSTGRES_PASSWORD"],
+        "HOST": env.postgres_host,
+        "NAME": env.postgres_db,
+        "USER": env.postgres_user,
+        "PASSWORD": env.postgres_password.get_secret_value(),
         "OPTIONS": {"connect_timeout": CONNECT_TIMEOUT_SECONDS},
     }
 }
 
 # Caption and media files live under /data/jobs/<job_id>/; DB paths are relative to /data.
-SCRIBEAR_DATA_DIR = Path(os.environ.get("SCRIBEAR_DATA_DIR", "/data"))
+SCRIBEAR_DATA_DIR = env.scribear_data_dir
 SESSION_ENGINE = "django.contrib.sessions.backends.signed_cookies"
-SESSION_COOKIE_NAME = os.environ.get("SCRIBEAR_SESSION_COOKIE_NAME", "scribear_session")
-SESSION_COOKIE_AGE = int(
-    os.environ.get(
-        "SCRIBEAR_SESSION_COOKIE_MAX_AGE",
-        str(DEFAULT_SESSION_COOKIE_MAX_AGE_SECONDS),
-    )
-)
+SESSION_COOKIE_NAME = env.scribear_session_cookie_name
+SESSION_COOKIE_AGE = env.scribear_session_cookie_max_age
 # Renew the cookie on every response so its lifetime counts from the last visit.
 # The cookie is the only way back to recent jobs once a tracking link is lost.
 SESSION_SAVE_EVERY_REQUEST = True
-SESSION_COOKIE_SECURE = os.environ.get(
-    "SCRIBEAR_SESSION_COOKIE_SECURE", ""
-).lower() in {"1", "true", "yes"}
-SCRIBEAR_MAX_UNFINISHED_JOBS_PER_SESSION = int(
-    os.environ.get(
-        "SCRIBEAR_MAX_UNFINISHED_JOBS_PER_SESSION",
-        str(DEFAULT_MAX_UNFINISHED_JOBS_PER_SESSION),
-    )
-)
-SCRIBEAR_RECENT_JOBS_LIMIT = int(
-    os.environ.get("SCRIBEAR_RECENT_JOBS_LIMIT", str(DEFAULT_RECENT_JOBS_LIMIT))
-)
+SESSION_COOKIE_SECURE = env.scribear_session_cookie_secure
+SCRIBEAR_MAX_UNFINISHED_JOBS_PER_SESSION = env.scribear_max_unfinished_jobs_per_session
+SCRIBEAR_RECENT_JOBS_LIMIT = env.scribear_recent_jobs_limit
 
-SCRIBEAR_REDIS_URL = os.environ.get("SCRIBEAR_REDIS_URL", "redis://redis:6379/0")
+SCRIBEAR_REDIS_URL = env.scribear_redis_url
 
 # Send logs to stderr so `docker compose logs` shows them. Users only see the
 # short error stored on the job; operators see the full failure here.
@@ -79,7 +63,7 @@ LOGGING = {
     "loggers": {
         "api": {
             "handlers": ["console"],
-            "level": os.environ.get("SCRIBEAR_LOG_LEVEL", "INFO"),
+            "level": env.scribear_log_level,
             "propagate": False,
         },
     },
