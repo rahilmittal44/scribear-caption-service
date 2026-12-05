@@ -249,6 +249,15 @@ def test_each_visit_renews_session_cookie_and_keeps_jobs(browser):
     assert [job["job_id"] for job in listing.json()["jobs"]] == [job_id]
 
 
+def test_session_setup_on_a_later_visit_keeps_the_jobs(browser):
+    job_id = post_job(browser).json()["job_id"]
+
+    start_session(browser)
+
+    listed = browser.get("/api/jobs/").json()["jobs"]
+    assert [job["job_id"] for job in listed] == [job_id]
+
+
 def test_job_list_includes_each_shareable_tracking_link(browser):
     created = post_job(browser).json()
 
