@@ -100,15 +100,15 @@ jobs:
           docker compose exec -T -e COVERAGE_FILE=/tmp/.coverage backend \
             /tmp/coverage-venv/bin/python -m coverage run --branch --source=api \
             -m pytest --ds=scribear.settings -p no:cacheprovider api
-          docker compose exec -T -e COVERAGE_FILE=/tmp/.coverage backend \
-            /tmp/coverage-venv/bin/python -m coverage report --show-missing \
-            --omit '*/migrations/*,*/tests/*' > "$RUNNER_TEMP/api-coverage.txt"
-          cat "$RUNNER_TEMP/api-coverage.txt"
+          report() {
+            docker compose exec -T -e COVERAGE_FILE=/tmp/.coverage backend \
+              /tmp/coverage-venv/bin/python -m coverage report --show-missing \
+              --omit '*/migrations/*,*/tests/*' "$@"
+          }
+          report
           {
             echo '## Django API branch coverage'
-            echo '```text'
-            cat "$RUNNER_TEMP/api-coverage.txt"
-            echo '```'
+            report --format=markdown
           } >> "$GITHUB_STEP_SUMMARY"
           docker compose exec -T -e COVERAGE_FILE=/tmp/.coverage backend \
             /tmp/coverage-venv/bin/python -m coverage json -q -o - \
@@ -146,13 +146,10 @@ jobs:
           # Captioning runs without Django, so pytest-django stays off.
           PYTHONPATH=backend "$coverage" run --branch --source=captioning \
             -m pytest -p no:django -p no:cacheprovider backend/tests
-          "$coverage" report --show-missing > "$RUNNER_TEMP/captioning-coverage.txt"
-          cat "$RUNNER_TEMP/captioning-coverage.txt"
+          "$coverage" report --show-missing
           {
             echo '## Captioning unit test branch coverage'
-            echo '```text'
-            cat "$RUNNER_TEMP/captioning-coverage.txt"
-            echo '```'
+            "$coverage" report --show-missing --format=markdown
           } >> "$GITHUB_STEP_SUMMARY"
           "$coverage" json -q -o - \
             | python3 .github/scripts/check_branch_coverage.py Captioning "$CAPTIONING_BRANCH_COVERAGE_MIN_PERCENT"
@@ -177,13 +174,10 @@ jobs:
           coverage="$RUNNER_TEMP/coverage-venv/bin/coverage"
           export COVERAGE_FILE="$coverage_dir/.coverage"
           "$coverage" combine --rcfile="$rcfile" "$coverage_dir"
-          "$coverage" report --rcfile="$rcfile" --show-missing > "$RUNNER_TEMP/worker-coverage.txt"
-          cat "$RUNNER_TEMP/worker-coverage.txt"
+          "$coverage" report --rcfile="$rcfile" --show-missing
           {
             echo '## RQ worker branch coverage'
-            echo '```text'
-            cat "$RUNNER_TEMP/worker-coverage.txt"
-            echo '```'
+            "$coverage" report --rcfile="$rcfile" --show-missing --format=markdown
           } >> "$GITHUB_STEP_SUMMARY"
           "$coverage" json --rcfile="$rcfile" -q -o - \
             | python3 .github/scripts/check_branch_coverage.py "RQ worker" "$WORKER_BRANCH_COVERAGE_MIN_PERCENT"
