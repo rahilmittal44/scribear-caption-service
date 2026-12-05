@@ -32,7 +32,7 @@ most of them; the rest are checked in review.
 | One-off operations | A management command in `api/management/commands/` |
 | Speech-to-text and WebVTT | `backend/captioning/` |
 | Website pages and components | `web/src/pages/`, `web/src/components/` |
-| Website API client, polling, and URL checks | `web/src/lib/` |
+| Website API client and polling | `web/src/lib/` |
 
 ## Django patterns
 

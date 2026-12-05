@@ -1,6 +1,5 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 
-import { getToken } from "../lib/tokens";
 import { POLL_INTERVAL_MS, RETRY_INTERVAL_MS } from "../lib/queries";
 import {
   advance,
@@ -15,7 +14,7 @@ import {
   TOKEN,
   VIDEO_URL,
 } from "../test-utils";
-import { Home, REDIRECT_DELAY_MS } from "./Home";
+import { Home } from "./Home";
 
 const ACCEPTED = {
   job_id: JOB_ID,
@@ -144,52 +143,26 @@ describe("Home: submitting", () => {
       expect(posts(fetchMock)).toHaveLength(1);
     });
     finish(json(ACCEPTED, 202));
-    expect(await screen.findByText("Job created")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(window.location.pathname).toBe(`/jobs/${JOB_ID}`);
+    });
     expect(posts(fetchMock)).toHaveLength(1);
   });
 
-  it("creates the job, saves its token and opens the tracking page", async () => {
-    vi.useFakeTimers();
+  it("creates the job and opens its tracking page", async () => {
     const fetchMock = stubApi();
     renderPage(<Home />);
     submitUrl(`  ${VIDEO_URL}  `);
-    await advance(0);
+    await waitFor(() => {
+      expect(window.location.pathname).toBe(`/jobs/${JOB_ID}`);
+    });
+    expect(window.location.hash).toBe(`#token=${TOKEN}`);
 
-    expect(screen.getByRole("status")).toHaveTextContent("Job created");
-    expect(screen.getByRole("link", { name: "Open it now" })).toHaveAttribute(
-      "href",
-      ACCEPTED.tracking_url,
-    );
     const [post] = posts(fetchMock);
     expect(post?.[1]?.body).toBe(JSON.stringify({ media_url: VIDEO_URL }));
-    expect(headersOf(post?.[1] ?? {})["Idempotency-Key"]).toMatch(/^[0-9a-f]{32}$/);
-    expect(getToken(JOB_ID)).toBe(TOKEN);
-
-    // A second press while the redirect is pending must not create another job.
-    fireEvent.submit(screen.getByLabelText("YouTube video URL"));
-    await advance(REDIRECT_DELAY_MS);
-    expect(posts(fetchMock)).toHaveLength(1);
-    expect(window.location.pathname).toBe(`/jobs/${JOB_ID}`);
-    expect(window.location.hash).toBe(`#token=${TOKEN}`);
-  });
-
-  it("opens the tracking page at once from the banner link", async () => {
-    stubApi();
-    renderPage(<Home />);
-    submitUrl(VIDEO_URL);
-    fireEvent.click(await screen.findByRole("link", { name: "Open it now" }));
-    expect(window.location.pathname).toBe(`/jobs/${JOB_ID}`);
-  });
-
-  it("does not redirect after the page is left", async () => {
-    vi.useFakeTimers();
-    stubApi();
-    const view = renderPage(<Home />);
-    submitUrl(VIDEO_URL);
-    await advance(0);
-    view.unmount();
-    await advance(REDIRECT_DELAY_MS);
-    expect(window.location.pathname).toBe("/");
+    expect(headersOf(post?.[1] ?? {})["Idempotency-Key"]).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+    );
   });
 
   it.each([
@@ -206,16 +179,8 @@ describe("Home: submitting", () => {
     view.unmount();
     window.history.replaceState(null, "", "/somewhere-else");
     finish(reply());
-    await advance(REDIRECT_DELAY_MS * 2);
+    await advance(0);
     expect(window.location.pathname).toBe("/somewhere-else");
-  });
-
-  it("accepts a job whose tracking link has no token", async () => {
-    stubApi({ submit: () => json({ ...ACCEPTED, tracking_url: `/jobs/${JOB_ID}` }, 202) });
-    renderPage(<Home />);
-    submitUrl(VIDEO_URL);
-    expect(await screen.findByText("Job created")).toBeInTheDocument();
-    expect(getToken(JOB_ID)).toBeNull();
   });
 
   it("falls back to a general message when too many jobs are unfinished", async () => {
@@ -241,17 +206,11 @@ describe("Home: submitting", () => {
     );
   });
 
-  it.each([502, 503, 504])("says the service is busy on %i", async (status) => {
-    stubApi({ submit: () => new Response("<html></html>", { status }) });
-    renderPage(<Home />);
-    submitUrl(VIDEO_URL);
-    expect(await screen.findByRole("alert")).toHaveTextContent("The service is busy right now");
-  });
-
   it.each([
     ["another 400", () => apiError(400, "INVALID_JSON", "Bad body.")],
     ["a CSRF failure", () => apiError(403, "CSRF_FAILED", "Missing CSRF token.")],
     ["a server error", () => new Response("oops", { status: 500 })],
+    ["a gateway error", () => new Response("<html></html>", { status: 502 })],
   ])("shows a general error for %s", async (_name, submit) => {
     stubApi({ submit });
     renderPage(<Home />);
@@ -273,7 +232,9 @@ describe("Home: submitting", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("We couldn’t submit your video");
 
     fireEvent.click(screen.getByRole("button", { name: "Generate captions" }));
-    expect(await screen.findByText("Job created")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(window.location.pathname).toBe(`/jobs/${JOB_ID}`);
+    });
     const keys = posts(fetchMock).map(([, init]) => headersOf(init ?? {})["Idempotency-Key"]);
     expect(keys).toHaveLength(2);
     expect(keys[0]).toBe(keys[1]);
@@ -291,33 +252,17 @@ describe("Home: submitting", () => {
     const keys = posts(fetchMock).map(([, init]) => headersOf(init ?? {})["Idempotency-Key"]);
     expect(keys[0]).not.toBe(keys[1]);
   });
-
-  it("starts with the link passed in the address", async () => {
-    window.history.replaceState(null, "", `/?url=${encodeURIComponent(VIDEO_URL)}`);
-    stubApi();
-    renderPage(<Home />);
-    expect(screen.getByLabelText("YouTube video URL")).toHaveValue(VIDEO_URL);
-    await screen.findByText("No jobs yet");
-  });
 });
 
 describe("Home: recent jobs", () => {
-  beforeEach(() => {
-    vi.stubGlobal(
-      "URL",
-      Object.assign(URL, { createObjectURL: () => "blob:x", revokeObjectURL: () => undefined }),
-    );
-    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
-  });
-
-  it("lists each job with its status, time and link", async () => {
-    localStorage.setItem("scribear.trackingTokens", JSON.stringify({ [JOB_ID]: TOKEN }));
+  it("lists each job with its status, time and links", async () => {
     stubApi({
       jobs: [
-        summary("queued"),
+        summary("completed", { created_at: new Date(2026, 10, 18, 14, 40).toISOString() }),
         summary("failed", {
           job_id: OTHER_JOB_ID,
           media_url: "https://www.youtube.com/watch?v=9bZkp7q19f0",
+          tracking_url: `/jobs/${OTHER_JOB_ID}#token=other`,
         }),
       ],
     });
@@ -327,22 +272,27 @@ describe("Home: recent jobs", () => {
       "listitem",
     );
     expect(rows).toHaveLength(2);
-    const [queued, failed] = rows as [HTMLElement, HTMLElement];
-    expect(within(queued).getByRole("link")).toHaveTextContent("youtube.com/watch?v=dQw4w9WgXcQ");
-    expect(within(queued).getByRole("link")).toHaveAttribute(
+    const [completed, failed] = rows as [HTMLElement, HTMLElement];
+    const videoLink = within(completed).getByRole("link", {
+      name: "youtube.com/watch?v=dQw4w9WgXcQ",
+    });
+    expect(videoLink).toHaveAttribute("href", `/jobs/${JOB_ID}#token=${TOKEN}`);
+    expect(within(completed).getByText("Completed")).toBeInTheDocument();
+    expect(within(completed).getByText("Submitted Nov 18, 2:40 PM")).toBeInTheDocument();
+    expect(within(completed).getByRole("link", { name: /Download \.vtt/ })).toHaveAttribute(
       "href",
-      `/jobs/${JOB_ID}#token=${TOKEN}`,
+      `/api/jobs/${JOB_ID}/result/?token=${TOKEN}`,
     );
-    expect(within(queued).getByText("Queued")).toBeInTheDocument();
-    expect(within(queued).getByText("Submitted just now")).toBeInTheDocument();
-    expect(within(queued).queryByRole("button")).toBeNull();
 
-    expect(within(failed).getByRole("link")).toHaveAttribute("href", `/jobs/${OTHER_JOB_ID}`);
+    expect(within(failed).getByRole("link")).toHaveAttribute(
+      "href",
+      `/jobs/${OTHER_JOB_ID}#token=other`,
+    );
     expect(within(failed).getByText("Failed")).toBeInTheDocument();
     expect(
       within(failed).getByText("Could not generate captions for this job."),
     ).toBeInTheDocument();
-    expect(within(failed).queryByRole("button")).toBeNull();
+    expect(within(failed).queryByRole("link", { name: /Download/ })).toBeNull();
   });
 
   it("omits the reason when a failed job has no error details", async () => {
@@ -351,93 +301,6 @@ describe("Home: recent jobs", () => {
     const row = within(await screen.findByRole("list", { name: "Recent jobs" }));
     expect(row.getByText("Failed")).toBeInTheDocument();
     expect(row.queryByText("Could not generate captions for this job.")).toBeNull();
-  });
-
-  it("downloads captions for a completed job using the session cookie", async () => {
-    const fetchMock = stubFetch((url) =>
-      url.endsWith("/result/")
-        ? new Response("WEBVTT\n", { status: 200 })
-        : json({ jobs: [summary("completed")] }),
-    );
-    renderPage(<Home />);
-    fireEvent.click(await screen.findByRole("button", { name: /Download \.vtt/ }));
-    await waitFor(() => {
-      expect(fetchMock.mock.calls.some(([url]) => url === `/api/jobs/${JOB_ID}/result/`)).toBe(
-        true,
-      );
-    });
-    const call = fetchMock.mock.calls.find(([url]) => url.endsWith("/result/"));
-    expect(call?.[1]?.headers).toBeUndefined();
-    expect(screen.getByRole("button", { name: /Download \.vtt/ })).toBeInTheDocument();
-    expect(screen.queryByText("Download failed. Try again.")).toBeNull();
-  });
-
-  it("downloads once when the button is double-clicked", async () => {
-    let finish: (response: Response) => void = () => undefined;
-    const fetchMock = stubFetch((url) =>
-      url.endsWith("/result/")
-        ? new Promise<Response>((resolve) => (finish = resolve))
-        : json({ jobs: [summary("completed")] }),
-    );
-    renderPage(<Home />);
-    // Spying again returns the spy the describe block set up.
-    const saveFile = vi.spyOn(HTMLAnchorElement.prototype, "click");
-    const button = await screen.findByRole("button", { name: /Download \.vtt/ });
-    fireEvent.click(button);
-    fireEvent.click(button);
-    const results = () => fetchMock.mock.calls.filter(([url]) => url.endsWith("/result/"));
-    await waitFor(() => {
-      expect(results()).toHaveLength(1);
-    });
-
-    finish(new Response("WEBVTT\n", { status: 200 }));
-    await waitFor(() => {
-      expect(saveFile).toHaveBeenCalledTimes(1);
-    });
-    fireEvent.click(button);
-    await waitFor(() => {
-      expect(results()).toHaveLength(2);
-    });
-  });
-
-  it("keeps the submitted time current while the page stays open", async () => {
-    vi.useFakeTimers();
-    stubApi({ jobs: [summary("completed")] });
-    renderPage(<Home />);
-    await advance(0);
-    expect(screen.getByText("Submitted just now")).toBeInTheDocument();
-    await advance(6 * 60_000);
-    expect(screen.getByText("Submitted 6 min ago")).toBeInTheDocument();
-  });
-
-  it("marks captions as expired when the file is gone", async () => {
-    stubFetch((url) =>
-      url.endsWith("/result/")
-        ? apiError(409, "RESULT_NOT_AVAILABLE", "Captions are not available for this job.")
-        : json({ jobs: [summary("completed")] }),
-    );
-    renderPage(<Home />);
-    fireEvent.click(await screen.findByRole("button", { name: /Download \.vtt/ }));
-    expect(await screen.findByRole("button", { name: "Captions expired" })).toBeDisabled();
-    expect(screen.queryByRole("button", { name: /Download \.vtt/ })).toBeNull();
-  });
-
-  it("lets the user retry a download that failed, then clears the message", async () => {
-    let attempts = 0;
-    stubFetch((url) => {
-      if (!url.endsWith("/result/")) return json({ jobs: [summary("completed")] });
-      attempts += 1;
-      if (attempts === 1) throw new TypeError("Failed to fetch");
-      return new Response("WEBVTT\n", { status: 200 });
-    });
-    renderPage(<Home />);
-    fireEvent.click(await screen.findByRole("button", { name: /Download \.vtt/ }));
-    expect(await screen.findByText("Download failed. Try again.")).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: /Download \.vtt/ }));
-    await waitFor(() => {
-      expect(screen.queryByText("Download failed. Try again.")).toBeNull();
-    });
   });
 
   it("refreshes while a job is unfinished and stops when all are done", async () => {

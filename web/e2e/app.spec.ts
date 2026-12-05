@@ -3,13 +3,7 @@ import { readFile } from "node:fs/promises";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 
-import {
-  deleteCaptionFile,
-  markCompleted,
-  markFailed,
-  markProcessing,
-  SAMPLE_VTT,
-} from "./backend";
+import { markCompleted, markFailed, markProcessing, SAMPLE_VTT } from "./backend";
 
 const VIDEO_URL = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
 const VIDEO_TEXT = "youtube.com/watch?v=dQw4w9WgXcQ";
@@ -26,6 +20,8 @@ async function submit(page: Page, url = VIDEO_URL) {
   await page.getByLabel("YouTube video URL").fill(url);
   await page.getByRole("button", { name: "Generate captions" }).click();
   await page.waitForURL(JOB_PAGE);
+  // Tests that cut the connection need the job loaded first.
+  await expect(page.getByText(/^Checks automatically · Last checked/)).toBeVisible();
   const [, jobId = "", token = ""] = JOB_PAGE.exec(page.url()) ?? [];
   return { jobId, token, trackingUrl: page.url() };
 }
@@ -72,7 +68,6 @@ test.describe("Home", () => {
     await page.goto("/");
     await page.getByLabel("YouTube video URL").fill(VIDEO_URL);
     await page.getByRole("button", { name: "Generate captions" }).click();
-    await expect(page.getByRole("status").filter({ hasText: "Job created" })).toBeVisible();
     await page.waitForURL(JOB_PAGE);
 
     await expect(page.getByRole("heading", { name: "Waiting in line" })).toBeVisible();
@@ -85,7 +80,9 @@ test.describe("Home", () => {
     const row = page.getByRole("list", { name: "Recent jobs" }).getByRole("listitem");
     await expect(row).toHaveCount(1);
     await expect(row.getByText("Queued")).toBeVisible();
-    await expect(row.getByText("Submitted just now")).toBeVisible();
+    await expect(
+      row.getByText(/^Submitted [A-Z][a-z]{2} \d{1,2}, \d{1,2}:\d{2} [AP]M$/),
+    ).toBeVisible();
 
     await row.getByRole("link", { name: VIDEO_TEXT }).click();
     await expect(page).toHaveURL(trackingUrl);
@@ -122,14 +119,10 @@ test.describe("Home", () => {
 
     const [download] = await Promise.all([
       page.waitForEvent("download"),
-      row.getByRole("button", { name: /Download \.vtt/ }).click(),
+      row.getByRole("link", { name: /Download \.vtt/ }).click(),
     ]);
     expect(download.suggestedFilename()).toBe(`${jobId}.vtt`);
     expect(await readFile(await download.path(), "utf8")).toBe(SAMPLE_VTT);
-
-    deleteCaptionFile(jobId);
-    await row.getByRole("button", { name: /Download \.vtt/ }).click();
-    await expect(row.getByRole("button", { name: "Captions expired" })).toBeDisabled();
     await expectAccessible(page);
   });
 });
@@ -155,7 +148,7 @@ test.describe("Tracking page", () => {
 
     const [download] = await Promise.all([
       page.waitForEvent("download"),
-      page.getByRole("button", { name: "Download captions (.vtt)" }).click(),
+      page.getByRole("link", { name: "Download captions (.vtt)" }).click(),
     ]);
     expect(download.suggestedFilename()).toBe(`${jobId}.vtt`);
     expect(await readFile(await download.path(), "utf8")).toBe(SAMPLE_VTT);
@@ -176,21 +169,6 @@ test.describe("Tracking page", () => {
     await expect(page.getByText("Could not generate captions for this job.")).toBeVisible();
   });
 
-  test("shows captions as expired once the file is gone", async ({ page }) => {
-    const { jobId } = await submit(page);
-    markCompleted(jobId);
-    deleteCaptionFile(jobId);
-    await page.reload();
-
-    await page.getByRole("button", { name: "Download captions (.vtt)" }).click();
-    await expect(page.getByRole("heading", { name: "Captions expired" })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Captions expired" })).toBeDisabled();
-    await expectAccessible(page);
-
-    await page.getByRole("link", { name: "Submit this video again" }).click();
-    await expect(page.getByLabel("YouTube video URL")).toHaveValue(VIDEO_URL);
-  });
-
   test("opens from the tracking link alone in another browser", async ({ page, browser }) => {
     const { jobId, trackingUrl } = await submit(page);
     markCompleted(jobId);
@@ -205,7 +183,7 @@ test.describe("Tracking page", () => {
 
     const [download] = await Promise.all([
       visitor.waitForEvent("download"),
-      visitor.getByRole("button", { name: "Download captions (.vtt)" }).click(),
+      visitor.getByRole("link", { name: "Download captions (.vtt)" }).click(),
     ]);
     expect(await readFile(await download.path(), "utf8")).toBe(SAMPLE_VTT);
 
@@ -390,7 +368,7 @@ test.describe("Site", () => {
         WITHIN_ONE_POLL,
       );
       await expectNoSidewaysScroll(page);
-      const download = page.getByRole("button", { name: "Download captions (.vtt)" });
+      const download = page.getByRole("link", { name: "Download captions (.vtt)" });
       const card = await page.locator(".job-card").boundingBox();
       const button = await download.boundingBox();
       expect((button?.x ?? 0) + (button?.width ?? 0)).toBeLessThanOrEqual(

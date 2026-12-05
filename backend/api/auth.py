@@ -24,19 +24,30 @@ def sign_tracking_token(job_id: uuid.UUID) -> str:
     return Signer(salt=TRACKING_TOKEN_SALT).sign(str(job_id))
 
 
-def authorize_job_access(request, job: Job) -> bool:
-    """Authorize access via Bearer tracking token or matching session cookie."""
-    auth_header = request.headers.get("Authorization")
-    if auth_header is not None:
-        match auth_header.split():
-            case [scheme, token] if scheme.lower() == "bearer":
-                try:
-                    return Signer(salt=TRACKING_TOKEN_SALT).unsign(token) == str(job.id)
-                except BadSignature:
-                    return False
+def _tracking_token(request) -> str | None:
+    """Read the token from an Authorization: Bearer header, or from ?token= in a
+    download link, where the browser cannot send a header."""
+    match request.headers.get("Authorization", "").split():
+        case [scheme, token] if scheme.lower() == "bearer":
+            return token
+    return request.GET.get("token")
+
+
+def _token_matches(token: str, job: Job) -> bool:
+    try:
+        return Signer(salt=TRACKING_TOKEN_SALT).unsign(token) == str(job.id)
+    except BadSignature:
         return False
 
+
+def authorize_job_access(request, job: Job) -> bool:
+    """Allow a valid tracking token for this job, or the session that submitted it.
+
+    A wrong token does not lock out the submitting browser: its session cookie
+    already grants access on its own.
+    """
+    token = _tracking_token(request)
+    if token is not None and _token_matches(token, job):
+        return True
     session_id = get_session_id(request)
-    if session_id is None:
-        return False
-    return hmac.compare_digest(session_id, job.session_id)
+    return session_id is not None and hmac.compare_digest(session_id, job.session_id)

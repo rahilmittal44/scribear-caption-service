@@ -154,6 +154,7 @@ def check_worker(data_dir):
         assert detail.json() == {
             "job_id": str(failed.pk),
             "status": "failed",
+            "tracking_url": f"{failed.tracking_path}#token={sign_tracking_token(failed.pk)}",
             "result_url": None,
             "error": {
                 "code": "CAPTIONING_FAILED",

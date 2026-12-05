@@ -1,7 +1,7 @@
 import { fireEvent, screen, within } from "@testing-library/react";
 
 import type { JobDetail } from "../lib/api";
-import { getToken } from "../lib/tokens";
+
 import { POLL_INTERVAL_MS, RETRY_INTERVAL_MS } from "../lib/queries";
 import {
   advance,
@@ -75,80 +75,19 @@ describe("Track: job states", () => {
     expect(screen.getByLabelText("Tracking link")).toHaveValue(
       `${window.location.origin}/jobs/${JOB_ID}#token=${TOKEN}`,
     );
-    expect(getToken(JOB_ID)).toBe(TOKEN);
   });
 
-  it("uses the session cookie and hides the link card when no token is known", async () => {
+  it("uses the session cookie alone and still offers the tracking link", async () => {
     const fetchMock = stubApi({ job: detail("processing") });
     renderPage(<Track jobId={JOB_ID} />);
     await advance(0);
 
     expect(screen.getByRole("heading", { name: "Creating your captions" })).toBeInTheDocument();
     expect(detailCalls(fetchMock)[0]?.[1]?.headers).toBeUndefined();
-    expect(screen.queryByLabelText("Tracking link")).toBeNull();
-    expect(
-      screen.getByText(/Come back any time from your recent jobs on the home page\./),
-    ).toBeInTheDocument();
-    expect(getToken(JOB_ID)).toBeNull();
-  });
-
-  it("uses the token saved at submission when the link has none", async () => {
-    localStorage.setItem("scribear.trackingTokens", JSON.stringify({ [JOB_ID]: TOKEN }));
-    const fetchMock = stubApi({ job: detail("queued") });
-    renderPage(<Track jobId={JOB_ID} />);
-    await advance(0);
-    expect(headersOf(detailCalls(fetchMock)[0]?.[1] ?? {}).Authorization).toBe(`Bearer ${TOKEN}`);
-    expect(screen.getByLabelText("Tracking link")).toBeInTheDocument();
-  });
-
-  it("falls back to the saved token when the one in the link is wrong", async () => {
-    window.history.replaceState(null, "", `/jobs/${JOB_ID}#token=mangled`);
-    localStorage.setItem("scribear.trackingTokens", JSON.stringify({ [JOB_ID]: TOKEN }));
-    const fetchMock = stubFetch((url, init) => {
-      if (url === "/api/jobs/") return json({ jobs: [] });
-      return headersOf(init).Authorization === `Bearer ${TOKEN}`
-        ? json(detail("processing"))
-        : apiError(403, "FORBIDDEN", "Missing or invalid tracking access for this job.");
-    });
-    renderPage(<Track jobId={JOB_ID} />);
-    await advance(0);
-
-    expect(screen.getByRole("heading", { name: "Creating your captions" })).toBeInTheDocument();
+    // The server sends the shareable link to anyone allowed to see the job.
     expect(screen.getByLabelText("Tracking link")).toHaveValue(
       `${window.location.origin}/jobs/${JOB_ID}#token=${TOKEN}`,
     );
-    // Later checks go straight to the token that worked.
-    await advance(POLL_INTERVAL_MS);
-    const sent = detailCalls(fetchMock).map(([, init]) => headersOf(init ?? {}).Authorization);
-    expect(sent).toEqual(["Bearer mangled", `Bearer ${TOKEN}`, `Bearer ${TOKEN}`]);
-  });
-
-  it("falls back to the session cookie when no token works", async () => {
-    window.history.replaceState(null, "", `/jobs/${JOB_ID}#token=mangled`);
-    const fetchMock = stubFetch((url, init) => {
-      if (url === "/api/jobs/") return json({ jobs: [] });
-      if (url.endsWith("/result/")) return new Response("WEBVTT\n", { status: 200 });
-      return headersOf(init).Authorization
-        ? apiError(403, "FORBIDDEN", "Missing or invalid tracking access for this job.")
-        : json(detail("completed"));
-    });
-    vi.stubGlobal(
-      "URL",
-      Object.assign(URL, { createObjectURL: () => "blob:x", revokeObjectURL: () => undefined }),
-    );
-    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
-    renderPage(<Track jobId={JOB_ID} />);
-    await advance(0);
-
-    expect(screen.getByRole("heading", { name: "Your captions are ready" })).toBeInTheDocument();
-    expect(screen.queryByLabelText("Tracking link")).toBeNull();
-    expect(getToken(JOB_ID)).toBeNull();
-
-    // The download uses the access that worked, not the bad token.
-    fireEvent.click(screen.getByRole("button", { name: "Download captions (.vtt)" }));
-    await advance(0);
-    const result = fetchMock.mock.calls.find(([url]) => url.endsWith("/result/"));
-    expect(result?.[1]?.headers).toBeUndefined();
   });
 
   it("shows the video link when the job is in this session's list", async () => {
@@ -223,84 +162,31 @@ describe("Track: job states", () => {
 describe("Track: downloading", () => {
   beforeEach(() => {
     vi.useFakeTimers();
-    vi.stubGlobal(
-      "URL",
-      Object.assign(URL, { createObjectURL: () => "blob:x", revokeObjectURL: () => undefined }),
-    );
   });
 
-  it("downloads the caption file with the tracking token", async () => {
-    openWithToken();
-    const click = vi
-      .spyOn(HTMLAnchorElement.prototype, "click")
-      .mockImplementation(() => undefined);
-    let finish: (response: Response) => void = () => undefined;
-    const fetchMock = stubApi({
-      job: detail("completed"),
-      result: () => new Promise<Response>((resolve) => (finish = resolve)),
-    });
+  it("links to the download URL the server sends", async () => {
+    stubApi({ job: detail("completed") });
     renderPage(<Track jobId={JOB_ID} />);
     await advance(0);
 
-    const button = screen.getByRole("button", { name: "Download captions (.vtt)" });
-    fireEvent.click(button);
-    await advance(0);
-    expect(button).toHaveAttribute("aria-disabled", "true");
-    expect(button).toHaveTextContent("Downloading…");
-    fireEvent.click(button);
-    finish(new Response("WEBVTT\n", { status: 200 }));
-    await advance(0);
-
-    const results = fetchMock.mock.calls.filter(([url]) => url.endsWith("/result/"));
-    expect(results).toHaveLength(1);
-    expect(headersOf(results[0]?.[1] ?? {}).Authorization).toBe(`Bearer ${TOKEN}`);
-    expect(click).toHaveBeenCalledTimes(1);
-    expect(button).not.toHaveAttribute("aria-disabled");
-    expect(button).toHaveTextContent("Download captions (.vtt)");
+    expect(screen.getByRole("link", { name: "Download captions (.vtt)" })).toHaveAttribute(
+      "href",
+      `/api/jobs/${JOB_ID}/result/?token=${TOKEN}`,
+    );
     expect(
       screen.getByText("WebVTT file. Upload it to YouTube, Canvas, Kaltura or your video player."),
     ).toBeInTheDocument();
   });
 
-  it.each<[string, unknown[], string]>([
-    ["with the video prefilled", [summary("completed")], `/?url=${encodeURIComponent(VIDEO_URL)}`],
-    ["without a known video", [], "/"],
-  ])("shows captions as expired %s when the file is gone", async (_name, jobs, href) => {
-    stubApi({
-      job: detail("completed"),
-      jobs,
-      result: () => apiError(409, "RESULT_NOT_AVAILABLE", "Captions are not available."),
-    });
-    renderPage(<Track jobId={JOB_ID} />);
-    await advance(0);
-    fireEvent.click(screen.getByRole("button", { name: "Download captions (.vtt)" }));
-    await advance(0);
-
-    expect(screen.getByRole("heading", { name: "Captions expired" })).toBeInTheDocument();
-    expect(screen.getByText("Completed", { selector: ".badge" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Captions expired" })).toBeDisabled();
-    expect(screen.queryByRole("button", { name: "Download captions (.vtt)" })).toBeNull();
-    expect(screen.getByRole("link", { name: "Submit this video again" })).toHaveAttribute(
-      "href",
-      href,
-    );
-  });
-
-  it("reports a download that did not finish and allows another try", async () => {
-    stubApi({
-      job: detail("completed"),
-      result: () => {
-        throw new TypeError("Failed to fetch");
-      },
-    });
-    renderPage(<Track jobId={JOB_ID} />);
-    await advance(0);
-    fireEvent.click(screen.getByRole("button", { name: "Download captions (.vtt)" }));
-    await advance(0);
-    expect(screen.getByRole("alert")).toHaveTextContent("The download didn’t finish.");
-    expect(screen.getByRole("button", { name: "Download captions (.vtt)" })).toBeEnabled();
-    expect(screen.getByRole("heading", { name: "Your captions are ready" })).toBeInTheDocument();
-  });
+  it.each(["queued", "processing", "failed"] as const)(
+    "offers no download while the job is %s",
+    async (status) => {
+      stubApi({ job: detail(status) });
+      renderPage(<Track jobId={JOB_ID} />);
+      await advance(0);
+      expect(screen.queryByRole("link", { name: "Download captions (.vtt)" })).toBeNull();
+    },
+  );
 });
 
 describe("Track: unavailable jobs", () => {
@@ -308,10 +194,9 @@ describe("Track: unavailable jobs", () => {
     vi.useFakeTimers();
   });
 
-  // On 403 the page also tries the session cookie alone before giving up.
   it.each([
     [404, "JOB_NOT_FOUND", 1],
-    [403, "FORBIDDEN", 2],
+    [403, "FORBIDDEN", 1],
   ])("cannot open a job on %i and stops checking", async (status, code, attempts) => {
     openWithToken();
     const fetchMock = stubApi({ job: () => apiError(status, code, "No.") });
@@ -320,28 +205,11 @@ describe("Track: unavailable jobs", () => {
     expect(screen.getByRole("heading", { name: "We can’t open this job" })).toBeInTheDocument();
     expect(screen.getByText(/including the part after \/jobs\/\./)).toBeInTheDocument();
     expect(screen.queryByLabelText("Tracking link")).toBeNull();
-    expect(getToken(JOB_ID)).toBeNull();
     expect(screen.getByRole("link", { name: "Caption a video" })).toHaveAttribute("href", "/");
     expect(screen.getByRole("link", { name: "Caption another video" })).toBeInTheDocument();
 
     await advance(RETRY_INTERVAL_MS * 2);
     expect(detailCalls(fetchMock)).toHaveLength(attempts);
-  });
-
-  it("says the job has expired on 410", async () => {
-    stubApi({ job: () => apiError(410, "JOB_EXPIRED", "Gone.") });
-    renderPage(<Track jobId={JOB_ID} />);
-    await advance(0);
-    expect(
-      screen.getByRole("heading", { name: "This job is no longer available" }),
-    ).toBeInTheDocument();
-  });
-
-  it("does not ask the server about a malformed job ID", () => {
-    const fetchMock = stubApi({ job: detail("queued") });
-    renderPage(<Track jobId={null} />);
-    expect(screen.getByRole("heading", { name: "We can’t open this job" })).toBeInTheDocument();
-    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
 

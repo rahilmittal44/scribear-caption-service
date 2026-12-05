@@ -46,7 +46,3 @@ export function markCompleted(jobId: string): void {
 export function markFailed(jobId: string): void {
   djangoShell(jobId, "job.fail_captioning()");
 }
-
-export function deleteCaptionFile(jobId: string): void {
-  djangoShell(jobId, "vtt.unlink()");
-}

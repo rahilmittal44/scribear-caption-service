@@ -1,4 +1,4 @@
-import { displayUrl, formatClock, formatSubmitted } from "./format";
+import { displayUrl, formatClock, formatDateTime } from "./format";
 
 const NOW = new Date(2026, 11, 3, 10, 46);
 const at = (...parts: [number, number, number, number, number]) => new Date(...parts).toISOString();
@@ -10,26 +10,9 @@ describe("formatClock", () => {
   });
 });
 
-describe("formatSubmitted", () => {
-  it.each([
-    [at(2026, 11, 3, 10, 46), "just now"],
-    [at(2026, 11, 3, 10, 47), "just now"],
-    [at(2026, 11, 3, 10, 40), "6 min ago"],
-    [at(2026, 11, 3, 9, 47), "59 min ago"],
-    [at(2026, 11, 3, 9, 12), "today, 9:12 AM"],
-    [at(2026, 11, 2, 16, 15), "yesterday, 4:15 PM"],
-    [at(2026, 10, 18, 14, 40), "Nov 18, 2:40 PM"],
-  ])("formats %s as %s", (iso, expected) => {
-    expect(formatSubmitted(iso, NOW)).toBe(expected);
-  });
-
-  it("treats an hour-old job from before midnight as yesterday", () => {
-    const justAfterMidnight = new Date(2026, 11, 3, 0, 30);
-    expect(formatSubmitted(at(2026, 11, 2, 23, 15), justAfterMidnight)).toBe("yesterday, 11:15 PM");
-  });
-
-  it("returns nothing for an unreadable date", () => {
-    expect(formatSubmitted("not a date", NOW)).toBe("");
+describe("formatDateTime", () => {
+  it("gives the month, day and time", () => {
+    expect(formatDateTime(at(2026, 10, 18, 14, 40))).toBe("Nov 18, 2:40 PM");
   });
 });
 

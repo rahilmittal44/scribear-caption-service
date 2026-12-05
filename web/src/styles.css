@@ -131,10 +131,6 @@ h2 {
   color: var(--f);
 }
 
-.text-ink {
-  color: var(--ink);
-}
-
 /* Header */
 
 .site-header {
@@ -312,13 +308,6 @@ h2 {
   color: var(--c);
 }
 
-.button-expired {
-  border: 2px dashed var(--line-strong);
-  background: var(--surface-2);
-  color: var(--ink-2);
-  cursor: not-allowed;
-}
-
 .button-small {
   min-height: 44px;
   padding: 0 16px;
@@ -355,11 +344,6 @@ h2 {
 .banner-warning {
   --tone: var(--w);
   --tone-bg: var(--w-bg);
-}
-
-.banner-success {
-  --tone: var(--c);
-  --tone-bg: var(--c-bg);
 }
 
 .banner-error {
@@ -903,17 +887,6 @@ h2 {
   line-height: normal;
   font-size: 16px;
   color: var(--ink-2);
-}
-
-.text-link {
-  display: inline-flex;
-  align-items: center;
-  min-height: 44px;
-  color: var(--accent-ink);
-  font-size: 17px;
-  font-weight: 700;
-  text-underline-offset: 3px;
-  border-radius: 3px;
 }
 
 .link-card {

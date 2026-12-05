@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
-import { Link } from "react-router";
+import { useEffect } from "react";
+import { Link, useLocation } from "react-router";
 
 import { Badge } from "../components/Badge";
 import { Banner } from "../components/Banner";
@@ -14,15 +14,13 @@ import {
   isUnfinished,
   listJobs,
   type JobDetail,
-  type JobStatus,
   type JobSummary,
 } from "../lib/api";
 import { displayUrl, formatClock } from "../lib/format";
-import { connectionDescription, TRACK_COPY, trackSteps, type TrackView } from "../lib/jobView";
 import { HTTP_STATUS } from "../lib/httpStatus";
+import { connectionDescription, TRACK_COPY, trackSteps } from "../lib/jobView";
 import { JOBS_QUERY_KEY, pollWhile, RETRY_INTERVAL_SECONDS } from "../lib/queries";
-import { getToken, saveToken, tokenFromHash, trackingPath } from "../lib/tokens";
-import { useCaptionDownload } from "../lib/useCaptionDownload";
+import { tokenFromHash } from "../lib/tokens";
 
 function BackLink() {
   return (
@@ -33,13 +31,8 @@ function BackLink() {
   );
 }
 
-function GoneCard({ gone }: { gone: Gone }) {
-  return gone === "expired" ? (
-    <Unavailable icon="hourglass" title="This job is no longer available">
-      Jobs and their caption files are removed after a while, so this tracking link has expired.
-      Submit the video again to get new captions.
-    </Unavailable>
-  ) : (
+function CannotOpen() {
+  return (
     <Unavailable icon="linkoff" title="We can’t open this job">
       This tracking link isn’t valid, or you don’t have access to it. Check that you copied the
       whole link, including the part after /jobs/.
@@ -53,7 +46,7 @@ function checkedLine(failing: boolean, unfinished: boolean, checkedAt: number): 
   return unfinished ? `Checks automatically · Last checked ${time}` : `Updated ${time}`;
 }
 
-export function Track({ jobId }: { jobId: string | null }) {
+export function Track({ jobId }: { jobId: string }) {
   useEffect(() => {
     document.title = "Job status · ScribeAR Captions";
   }, []);
@@ -61,67 +54,30 @@ export function Track({ jobId }: { jobId: string | null }) {
   return (
     <main className="page page-track" tabIndex={-1}>
       <BackLink />
-      {jobId ? <TrackJob jobId={jobId} /> : <GoneCard gone="invalid" />}
+      <TrackJob jobId={jobId} />
     </main>
   );
 }
 
-type Gone = "invalid" | "expired";
-type Loaded = { job: JobDetail; token: string | null } | { gone: Gone };
-type Captions = ReturnType<typeof useCaptionDownload>;
-
-/**
- * What a rejected lookup means: try the next way to prove access, a final
- * answer about the job, or (thrown) a connection or server problem.
- */
-function lookupOutcome(error: unknown, canTryNext: boolean): Loaded | "next" {
-  // Anything but an API answer is a connection or server problem, never a failed job.
-  if (!(error instanceof ApiError)) throw error;
-  if (error.status === HTTP_STATUS.FORBIDDEN && canTryNext) return "next";
-  if (error.status === HTTP_STATUS.GONE) return { gone: "expired" };
-  if (error.status === HTTP_STATUS.NOT_FOUND || error.status === HTTP_STATUS.FORBIDDEN) {
-    return { gone: "invalid" };
-  }
-  throw error;
-}
-
-function useJob(jobId: string) {
-  // Ways to prove access, tried in order: the token in the link, the token saved
-  // when this browser submitted the job, then the session cookie alone (null).
-  // The API rejects a bad token even with a valid cookie, so each is tried.
-  const [candidates] = useState<(string | null)[]>(() => {
-    const tokens = [tokenFromHash(window.location.hash), getToken(jobId)].filter(Boolean);
-    return [...new Set(tokens), null];
-  });
-  // Later checks start from the access that worked last time.
-  const firstTry = useRef(0);
-
-  const query = useQuery({
-    queryKey: ["job", jobId, candidates],
-    queryFn: async (): Promise<Loaded> => {
-      for (let index = firstTry.current; ; index += 1) {
-        const token = candidates[index] ?? null;
-        try {
-          const job = await getJob(jobId, token);
-          firstTry.current = index;
-          if (token) saveToken(jobId, token);
-          return { job, token };
-        } catch (error) {
-          const outcome = lookupOutcome(error, index + 1 < candidates.length);
-          if (outcome !== "next") return outcome;
-        }
+/** The job, or null once the server says this link cannot open it. */
+function useJob(jobId: string, token: string | null) {
+  return useQuery({
+    queryKey: ["job", jobId, token],
+    queryFn: async (): Promise<JobDetail | null> => {
+      try {
+        return await getJob(jobId, token);
+      } catch (error) {
+        // A malformed ID, an unknown job and a refused link are final answers.
+        // Anything else is a connection or server problem, never a failed job.
+        const refused =
+          error instanceof ApiError &&
+          (error.status === HTTP_STATUS.NOT_FOUND || error.status === HTTP_STATUS.FORBIDDEN);
+        if (refused) return null;
+        throw error;
       }
     },
-    refetchInterval: pollWhile((loaded) => "job" in loaded && isUnfinished(loaded.job.status)),
+    refetchInterval: pollWhile((job) => job !== null && isUnfinished(job.status)),
   });
-  const loaded = query.data;
-  const found = loaded && "job" in loaded ? loaded : null;
-  return {
-    query,
-    detail: found?.job ?? null,
-    token: found?.token ?? null,
-    gone: loaded && "gone" in loaded ? loaded.gone : null,
-  };
 }
 
 /** The status endpoint omits the video URL. The session's own job list has it. */
@@ -185,7 +141,7 @@ function JobHeading({ jobId, summary }: { jobId: string; summary: JobSummary | n
   );
 }
 
-function SafeToClose({ hasToken }: { hasToken: boolean }) {
+function SafeToClose() {
   return (
     <div className="info-panel">
       <span className="info-panel-icon">
@@ -193,51 +149,22 @@ function SafeToClose({ hasToken }: { hasToken: boolean }) {
       </span>
       <p>
         <strong>It’s safe to close this page.</strong> Captioning keeps running in the background.
-        Come back any time{" "}
-        {hasToken ? "with your tracking link below" : "from your recent jobs on the home page"}.
+        Come back any time with your tracking link below.
       </p>
     </div>
   );
 }
 
-function DownloadPanel({ captions }: { captions: Captions }) {
-  const busy = captions.state === "busy";
-  return (
-    <div className="download">
-      <div className="download-row">
-        <button
-          type="button"
-          className={`button button-primary button-large${busy ? " button-busy" : ""}`}
-          aria-disabled={busy || undefined}
-          onClick={captions.start}
-        >
-          <Icon name={busy ? "spinner" : "download"} size={22} />
-          {busy ? "Downloading…" : "Download captions (.vtt)"}
-        </button>
-        <span className="download-help">
-          WebVTT file. Upload it to YouTube, Canvas, Kaltura or your video player.
-        </span>
-      </div>
-      {captions.state === "error" && (
-        <p className="field-error field-error-strong" role="alert">
-          <Icon name="alert" />
-          The download didn’t finish. Check your connection and try again.
-        </p>
-      )}
-    </div>
-  );
-}
-
-function ExpiredPanel({ mediaUrl }: { mediaUrl: string | undefined }) {
+function DownloadLink({ href }: { href: string }) {
   return (
     <div className="download-row">
-      <button type="button" className="button button-expired button-large" disabled>
-        <Icon name="hourglass" size={22} />
-        Captions expired
-      </button>
-      <Link className="text-link" to={mediaUrl ? `/?url=${encodeURIComponent(mediaUrl)}` : "/"}>
-        Submit this video again
-      </Link>
+      <a className="button button-primary button-large" href={href}>
+        <Icon name="download" size={22} />
+        Download captions (.vtt)
+      </a>
+      <span className="download-help">
+        WebVTT file. Upload it to YouTube, Canvas, Kaltura or your video player.
+      </span>
     </div>
   );
 }
@@ -255,93 +182,65 @@ function FailedPanel({ reason }: { reason: string | undefined }) {
   );
 }
 
-interface StatusSummaryProps {
-  status: JobStatus;
-  view: TrackView;
-  failing: boolean;
-  /** When the job was last loaded, in ms since the epoch. A loaded job always has one. */
-  checkedAt: number;
-}
-
-function StatusSummary({ status, view, failing, checkedAt }: StatusSummaryProps) {
-  const unfinished = isUnfinished(status);
-  const copy = TRACK_COPY[view];
-  return (
-    <div className="status">
-      <div className="status-top">
-        <Badge status={status} />
-        <span className="status-checked">{checkedLine(failing, unfinished, checkedAt)}</span>
-      </div>
-      {/* The "last checked" line stays outside so it is not re-announced on every poll. */}
-      <div className="status-live" role="status" aria-live="polite">
-        <h2>{copy.headline}</h2>
-        <p>{failing && unfinished ? connectionDescription(status) : copy.description}</p>
-      </div>
-    </div>
-  );
-}
-
 interface JobCardProps {
-  jobId: string;
-  detail: JobDetail;
-  token: string | null;
+  job: JobDetail;
   failing: boolean;
   checkedAt: number;
-  captions: Captions;
 }
 
-function JobCard({ jobId, detail, token, failing, checkedAt, captions }: JobCardProps) {
-  const summary = useSessionSummary(jobId);
-  const { status } = detail;
-  const view: TrackView =
-    status === "completed" && captions.state === "expired" ? "capexpired" : status;
+function JobCard({ job, failing, checkedAt }: JobCardProps) {
+  const summary = useSessionSummary(job.job_id);
+  const { status } = job;
+  const unfinished = isUnfinished(status);
+  const copy = TRACK_COPY[status];
   return (
     <>
       <article className="card job-card">
-        <JobHeading jobId={jobId} summary={summary} />
+        <JobHeading jobId={job.job_id} summary={summary} />
         <div className="job-card-body">
-          <StatusSummary status={status} view={view} failing={failing} checkedAt={checkedAt} />
-          <Stepper steps={trackSteps(view)} />
-          {isUnfinished(status) && <SafeToClose hasToken={token !== null} />}
-          {view === "completed" && <DownloadPanel captions={captions} />}
-          {view === "capexpired" && <ExpiredPanel mediaUrl={summary?.media_url} />}
-          {view === "failed" && <FailedPanel reason={detail.error?.message} />}
+          <div className="status">
+            <div className="status-top">
+              <Badge status={status} />
+              <span className="status-checked">{checkedLine(failing, unfinished, checkedAt)}</span>
+            </div>
+            {/* The "last checked" line stays outside so it is not re-announced on every poll. */}
+            <div className="status-live" role="status" aria-live="polite">
+              <h2>{copy.headline}</h2>
+              <p>{failing && unfinished ? connectionDescription(status) : copy.description}</p>
+            </div>
+          </div>
+          <Stepper steps={trackSteps(status)} />
+          {unfinished && <SafeToClose />}
+          {job.result_url && <DownloadLink href={job.result_url} />}
+          {status === "failed" && <FailedPanel reason={job.error?.message} />}
         </div>
       </article>
-      {token && <TrackingLinkCard url={window.location.origin + trackingPath(jobId, token)} />}
+      <TrackingLinkCard url={window.location.origin + job.tracking_url} />
     </>
   );
 }
 
 function TrackJob({ jobId }: { jobId: string }) {
-  const { query, detail, token, gone } = useJob(jobId);
-  const captions = useCaptionDownload(jobId, token);
-  if (gone) return <GoneCard gone={gone} />;
+  const token = tokenFromHash(useLocation().hash);
+  const query = useJob(jobId, token);
+  const job = query.data;
+  if (job === null) return <CannotOpen />;
 
   const failing = query.isError;
   return (
     <>
       {failing && (
         <ConnectionBanner
-          unfinished={detail ? isUnfinished(detail.status) : false}
+          unfinished={job ? isUnfinished(job.status) : false}
           onCheckNow={() => void query.refetch()}
         />
       )}
-      {!detail && !failing && (
+      {!job && !failing && (
         <p className="hint" role="status">
           Loading this job…
         </p>
       )}
-      {detail && (
-        <JobCard
-          jobId={jobId}
-          detail={detail}
-          token={token}
-          failing={failing}
-          checkedAt={query.dataUpdatedAt}
-          captions={captions}
-        />
-      )}
+      {job && <JobCard job={job} failing={failing} checkedAt={query.dataUpdatedAt} />}
     </>
   );
 }

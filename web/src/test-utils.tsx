@@ -37,7 +37,8 @@ export function detail(status: JobStatus, overrides: Partial<JobDetail> = {}): J
   return {
     job_id: JOB_ID,
     status,
-    result_url: status === "completed" ? `/api/jobs/${JOB_ID}/result/` : null,
+    tracking_url: `/jobs/${JOB_ID}#token=${TOKEN}`,
+    result_url: status === "completed" ? `/api/jobs/${JOB_ID}/result/?token=${TOKEN}` : null,
     error:
       status === "failed"
         ? { code: "CAPTIONING_FAILED", message: "Could not generate captions for this job." }
@@ -50,7 +51,6 @@ export function summary(status: JobStatus, overrides: Partial<JobSummary> = {}):
   return {
     ...detail(status),
     media_url: VIDEO_URL,
-    tracking_url: `/jobs/${JOB_ID}`,
     created_at: new Date().toISOString(),
     ...overrides,
   };
