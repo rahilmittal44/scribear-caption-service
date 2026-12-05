@@ -1,9 +1,6 @@
 import type { IconName } from "../components/Icon";
 import type { JobStatus } from "./api";
 
-/** What the tracking card shows. "capexpired" is a completed job whose file is gone. */
-export type TrackView = JobStatus | "capexpired";
-
 export interface Step {
   label: string;
   sub: string;
@@ -12,7 +9,7 @@ export interface Step {
   current: boolean;
 }
 
-export const TRACK_COPY: Record<TrackView, { headline: string; description: string }> = {
+export const TRACK_COPY: Record<JobStatus, { headline: string; description: string }> = {
   queued: {
     headline: "Waiting in line",
     description:
@@ -26,11 +23,6 @@ export const TRACK_COPY: Record<TrackView, { headline: string; description: stri
   completed: {
     headline: "Your captions are ready",
     description: "Download the caption file and add it to your video.",
-  },
-  capexpired: {
-    headline: "Captions expired",
-    description:
-      "This job finished, but its caption file is no longer stored. Caption files are kept for a limited time. Submit the video again to get a new file.",
   },
   failed: {
     headline: "We couldn’t caption this video",
@@ -49,8 +41,8 @@ type StepState = Omit<Step, "label">;
 const DONE: StepState = { tone: "done", icon: "check", sub: "Done", current: false };
 const TODO: StepState = { tone: "todo", icon: "clock", sub: "Not started", current: false };
 
-function stepStates(view: TrackView): [StepState, StepState, StepState] {
-  switch (view) {
+function stepStates(status: JobStatus): [StepState, StepState, StepState] {
+  switch (status) {
     case "queued":
       return [{ tone: "current", icon: "clock", sub: "Waiting", current: true }, TODO, TODO];
     case "processing":
@@ -62,11 +54,10 @@ function stepStates(view: TrackView): [StepState, StepState, StepState] {
         { ...TODO, sub: "Not reached" },
       ];
     case "completed":
-    case "capexpired":
       return [DONE, DONE, { ...DONE, current: true }];
   }
 }
 
-export function trackSteps(view: TrackView): Step[] {
-  return stepStates(view).map((state, index) => ({ ...state, label: LABELS[index] ?? "" }));
+export function trackSteps(status: JobStatus): Step[] {
+  return stepStates(status).map((state, index) => ({ ...state, label: LABELS[index] ?? "" }));
 }

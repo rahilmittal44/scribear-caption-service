@@ -1,38 +1,24 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type RefObject, type SubmitEvent } from "react";
-import { Link, useNavigate } from "react-router";
+import { useNavigate } from "react-router";
 
 import { Banner } from "../components/Banner";
 import { Icon } from "../components/Icon";
 import { JobRow } from "../components/JobRow";
-import { ApiError, isUnfinished, listJobs, newIdempotencyKey, submitJob } from "../lib/api";
+import { ApiError, isUnfinished, listJobs, submitJob } from "../lib/api";
 import { HTTP_STATUS } from "../lib/httpStatus";
 import { JOBS_QUERY_KEY, pollWhile } from "../lib/queries";
-import { saveToken, tokenFromHash } from "../lib/tokens";
 
-// Long enough to read or hear "Job created" before the tracking page opens.
-export const REDIRECT_DELAY_MS = 1_200;
-// How often "6 min ago" is recalculated while the page stays open.
-const CLOCK_REFRESH_MS = 60_000;
 const INVALID_URL_MESSAGE = "Enter a supported public YouTube video URL.";
-// Nginx answers with these when Django is down or overloaded.
-const UNAVAILABLE_STATUSES = new Set<number>([
-  HTTP_STATUS.BAD_GATEWAY,
-  HTTP_STATUS.SERVICE_UNAVAILABLE,
-  HTTP_STATUS.GATEWAY_TIMEOUT,
-]);
 
 type Rejection =
-  | { kind: "capacity" | "error" }
-  | { kind: "invalid"; message: string }
-  | { kind: "ratelimit"; message: string };
+  { kind: "error" } | { kind: "invalid"; message: string } | { kind: "ratelimit"; message: string };
 
 function rejection(error: Error): Rejection {
   if (error instanceof ApiError) {
     if (error.status === HTTP_STATUS.TOO_MANY_REQUESTS) {
       return { kind: "ratelimit", message: error.message };
     }
-    if (UNAVAILABLE_STATUSES.has(error.status)) return { kind: "capacity" };
     // The server is the one place that decides which links are supported.
     if (error.status === HTTP_STATUS.BAD_REQUEST && error.code === "INVALID_MEDIA_URL") {
       return { kind: "invalid", message: error.message || INVALID_URL_MESSAGE };
@@ -41,33 +27,13 @@ function rejection(error: Error): Rejection {
   return { kind: "error" };
 }
 
-function SubmitFeedback({
-  rejected,
-  trackingUrl,
-}: {
-  rejected: Rejection | null;
-  trackingUrl: string | undefined;
-}) {
-  if (trackingUrl) {
-    return (
-      <Banner tone="success" icon="check" role="status" title="Job created">
-        Opening the tracking page… <Link to={trackingUrl}>Open it now</Link>
-      </Banner>
-    );
-  }
+function SubmitFeedback({ rejected }: { rejected: Rejection | null }) {
   switch (rejected?.kind) {
     case "ratelimit":
       return (
         <Banner tone="warning" icon="clock" role="alert" title="Too many videos in progress">
           {rejected.message || "Wait for one of your videos to finish before submitting another."}{" "}
           Your link was not submitted.
-        </Banner>
-      );
-    case "capacity":
-      return (
-        <Banner tone="warning" icon="alert" role="alert" title="The service is busy right now">
-          Many videos are being captioned at the moment, so your link was not submitted. Please try
-          again in a few minutes.
         </Banner>
       );
     case "error":
@@ -150,22 +116,12 @@ function UrlForm({ url, busy, fieldError, input, onChange, onSubmit }: UrlFormPr
 }
 
 function RecentJobs() {
-  const [now, setNow] = useState(() => new Date());
   const jobsQuery = useQuery({
     queryKey: JOBS_QUERY_KEY,
     queryFn: listJobs,
     refetchInterval: pollWhile((jobs) => jobs.some((job) => isUnfinished(job.status))),
   });
   const jobs = jobsQuery.data;
-
-  useEffect(() => {
-    const clock = window.setInterval(() => {
-      setNow(new Date());
-    }, CLOCK_REFRESH_MS);
-    return () => {
-      window.clearInterval(clock);
-    };
-  }, []);
 
   return (
     <section className="recent" aria-labelledby="h-jobs">
@@ -191,7 +147,7 @@ function RecentJobs() {
         <ul className="job-list" role="list" aria-label="Recent jobs">
           {jobs.map((job) => (
             <li key={job.job_id}>
-              <JobRow job={job} now={now} />
+              <JobRow job={job} />
             </li>
           ))}
         </ul>
@@ -215,26 +171,18 @@ function RecentJobs() {
 export function Home() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const [url, setUrl] = useState(
-    () => new URLSearchParams(window.location.search).get("url") ?? "",
-  );
+  const [url, setUrl] = useState("");
   const input = useRef<HTMLInputElement>(null);
   // Reused when the same link is retried, so a lost response cannot create a second job.
   const pendingKey = useRef<{ url: string; key: string } | null>(null);
 
   const submission = useMutation({
     mutationFn: ({ link, key }: { link: string; key: string }) => submitJob(link, key),
-    onSuccess: (accepted) => {
-      pendingKey.current = null;
-      const token = tokenFromHash(new URL(accepted.tracking_url, window.location.origin).hash);
-      if (token) saveToken(accepted.job_id, token);
-    },
     // The job may exist even though its response was lost, so reload the list.
     onError: () => {
       void queryClient.invalidateQueries({ queryKey: JOBS_QUERY_KEY });
     },
   });
-  const trackingUrl = submission.data?.tracking_url;
   const rejected = submission.error ? rejection(submission.error) : null;
   const fieldError = rejected?.kind === "invalid" ? rejected.message : null;
 
@@ -242,28 +190,20 @@ export function Home() {
     document.title = "ScribeAR Captions";
   }, []);
 
-  // Leaving the page before the delay cancels the redirect.
-  useEffect(() => {
-    if (!trackingUrl) return undefined;
-    const redirect = window.setTimeout(() => {
-      void navigate(trackingUrl);
-    }, REDIRECT_DELAY_MS);
-    return () => {
-      window.clearTimeout(redirect);
-    };
-  }, [trackingUrl, navigate]);
-
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (submission.isPending || trackingUrl) return;
+    if (submission.isPending) return;
     const link = url.trim();
     if (pendingKey.current?.url !== link) {
-      pendingKey.current = { url: link, key: newIdempotencyKey() };
+      pendingKey.current = { url: link, key: crypto.randomUUID() };
     }
+    // Callbacks passed to mutate are skipped once the user has left the page.
     submission.mutate(
       { link, key: pendingKey.current.key },
-      // Callbacks passed to mutate are skipped once the user has left the page.
       {
+        onSuccess: (accepted) => {
+          void navigate(accepted.tracking_url);
+        },
         onError: (error) => {
           if (rejection(error).kind === "invalid") input.current?.focus();
         },
@@ -287,7 +227,7 @@ export function Home() {
             public videos work.
           </p>
         </div>
-        <SubmitFeedback rejected={rejected} trackingUrl={trackingUrl} />
+        <SubmitFeedback rejected={rejected} />
         <UrlForm
           url={url}
           busy={submission.isPending}

@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { Icon, type IconName } from "./Icon";
 
 interface BannerProps {
-  tone: "warning" | "success" | "error";
+  tone: "warning" | "error";
   icon: IconName;
   title: string;
   /** "alert" for blocking problems, "status" for good news. */

@@ -17,6 +17,5 @@ afterEach(() => {
   window.history.replaceState(null, "", "/");
 });
 
-// jsdom has no layout or media queries. Every browser the site supports has both.
-window.matchMedia = (query) => ({ matches: false, media: query }) as MediaQueryList;
+// jsdom has no layout, so it does not implement scrolling.
 window.scrollTo = () => undefined;

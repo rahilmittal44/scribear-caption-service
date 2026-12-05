@@ -2,13 +2,6 @@ import { act, fireEvent, screen } from "@testing-library/react";
 
 import { apiError, detail, JOB_ID, json, renderApp, stubFetch, TOKEN } from "./test-utils";
 
-function stubMatchMedia(prefersDark: boolean) {
-  vi.stubGlobal(
-    "matchMedia",
-    vi.fn(() => ({ matches: prefersDark })),
-  );
-}
-
 describe("App routing", () => {
   beforeEach(() => {
     stubFetch((url) => (url === "/api/jobs/" ? json({ jobs: [] }) : json(detail("queued"))));
@@ -28,12 +21,15 @@ describe("App routing", () => {
     expect(document.title).toBe("Job status · ScribeAR Captions");
   });
 
-  it("does not look up a malformed job ID", () => {
-    const fetchMock = stubFetch(() => json({ jobs: [] }));
+  it("shows the can't-open card when the server refuses a malformed job ID", async () => {
+    stubFetch((url) =>
+      url === "/api/jobs/not-a-job/"
+        ? apiError(404, "NOT_FOUND", "Not found.")
+        : json({ jobs: [] }),
+    );
     window.history.replaceState(null, "", "/jobs/not-a-job");
     renderApp();
-    expect(screen.getByRole("heading", { name: "We can’t open this job" })).toBeInTheDocument();
-    expect(fetchMock).not.toHaveBeenCalledWith("/api/jobs/not-a-job/", expect.anything());
+    expect(await screen.findByRole("heading", { name: "We can’t open this job" })).toBeVisible();
   });
 
   it("accepts a job ID in capitals", async () => {
@@ -114,24 +110,15 @@ describe("theme", () => {
     expect(localStorage.getItem("scribear.theme")).toBe("light");
   });
 
-  it("follows the system preference on a first visit", () => {
-    stubMatchMedia(true);
+  // index.html picks the starting theme from the saved choice or the system
+  // preference before the app loads. The browser tests cover that script.
+  it("starts from the theme index.html set", () => {
+    document.documentElement.dataset.theme = "dark";
     renderApp();
-    expect(document.documentElement.dataset.theme).toBe("dark");
-  });
-
-  it("prefers a saved choice over the system preference", () => {
-    stubMatchMedia(true);
-    localStorage.setItem("scribear.theme", "light");
-    renderApp();
-    expect(document.documentElement.dataset.theme).toBe("light");
-  });
-
-  it("ignores an unknown saved value", () => {
-    stubMatchMedia(false);
-    localStorage.setItem("scribear.theme", "sepia");
-    renderApp();
-    expect(document.documentElement.dataset.theme).toBe("light");
+    expect(screen.getByRole("button", { name: "Light theme" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
   });
 
   it("still works when storage is blocked", () => {

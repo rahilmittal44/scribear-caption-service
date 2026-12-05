@@ -17,8 +17,6 @@ import { useTheme } from "./lib/theme";
 import { Home } from "./pages/Home";
 import { Track } from "./pages/Track";
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 function NotFound() {
   useEffect(() => {
     document.title = "Page not found · ScribeAR Captions";
@@ -33,13 +31,10 @@ function NotFound() {
 }
 
 function TrackRoute() {
-  const { jobId = "" } = useParams();
-  const { hash } = useLocation();
-  // A malformed ID can never match a job, so the page skips the request.
-  const validId = UUID.test(jobId) ? jobId.toLowerCase() : null;
-  // The key restarts the page for another job, or when a link with a
-  // different token is pasted over the address of the same job.
-  return <Track key={`${validId}${hash}`} jobId={validId} />;
+  // The route only matches with a job ID. The server answers 404 for a malformed
+  // one, and its UUID route matches lowercase only, so a retyped link still works.
+  const { jobId } = useParams() as { jobId: string };
+  return <Track jobId={jobId.toLowerCase()} />;
 }
 
 function Layout() {

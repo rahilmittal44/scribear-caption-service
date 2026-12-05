@@ -43,7 +43,13 @@ valid session returns `SESSION_REQUIRED`.
 Send each new job with a fresh `Idempotency-Key`. If the response is lost,
 retry with the same session cookie, key and video to get the existing job ID
 and shareable tracking URL. To look up a shared job, pass the signed token
-from the URL fragment as an `Authorization: Bearer <token>` header.
+from the URL fragment as an `Authorization: Bearer <token>` header, or as
+`?token=<token>` where a header is impossible, such as a download link. The
+session that submitted a job can always see it, even if it sends a wrong token.
+Every job response includes `tracking_url`, the shareable link with its token,
+and `result_url`, a download link with the token in its query string, once
+captions are ready. The token in `result_url` appears in server access logs; it
+grants the same access as the tracking link itself.
 Reusing a key for a different video returns `409 Conflict`. A deliberate
 resubmission uses a fresh key even when the video is the same.
 
@@ -83,11 +89,10 @@ backend follow-up:
 | Video titles | The API has no title | Shows the video URL |
 | Video URL on the tracking page | `GET /api/jobs/<job_id>/` omits `media_url` | Shown only in the browser that submitted the job, from the session's list |
 | Hourly rate limit with `Retry-After` | `429` only for too many unfinished jobs | Shows the server's message |
-| "Captions expired" flag | The download returns `409` once the file is gone | Shows the expired state after a download attempt |
-| Expired job page | `410` is never returned | Handled if the API starts returning it |
+| "Captions expired" state and expired job page | Nothing removes caption files or jobs yet | Not built. Add it together with media cleanup |
 | Failure reasons such as "video is private" | One generic captioning error | Shows the API's `error.message` |
-| Recent jobs kept in `localStorage` | `GET /api/jobs/` lists the session's jobs | Uses the server list; `localStorage` keeps only each job's tracking token |
-| "Save your tracking link" on every job | The session's list has no tokens | Shown when the token is known: from the link, or saved when this browser submitted the job |
+| Recent jobs kept in `localStorage` | `GET /api/jobs/` lists the session's jobs | Uses the server list, which includes each job's tracking link |
+| "Save your tracking link" on every job | Every job response has `tracking_url` | Shown on every tracking page |
 
 Three more choices differ from the mockups on purpose:
 
@@ -102,10 +107,9 @@ The server alone decides which links it accepts. The website sends the link
 as typed and shows the reason from a `400 INVALID_MEDIA_URL`, such as the
 playlist message from `api/validators.py`.
 
-A tracking page tries the token in its link, then the token this browser
-saved, then the session cookie alone. The API rejects a wrong token even when
-the cookie is valid, so a mistyped link still opens for the browser that
-submitted the job.
+A tracking page sends the token from its link. The links it shows for sharing
+and downloading come from the server, so a mistyped link still opens for the
+browser that submitted the job and still offers the correct link to save.
 
 Before an HTTPS deployment, the proxy needs to send `X-Forwarded-Proto` and
 Django needs `SECURE_PROXY_SSL_HEADER` and `CSRF_TRUSTED_ORIGINS`. Without

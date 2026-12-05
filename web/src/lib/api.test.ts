@@ -1,14 +1,5 @@
 import { apiError, headersOf, JOB_ID, json, stubFetch, TOKEN, VIDEO_URL } from "../test-utils";
-import {
-  ApiError,
-  downloadCaptions,
-  getJob,
-  isUnfinished,
-  listJobs,
-  NetworkError,
-  newIdempotencyKey,
-  submitJob,
-} from "./api";
+import { ApiError, getJob, isUnfinished, listJobs, submitJob } from "./api";
 
 describe("isUnfinished", () => {
   it("is true only while a job can still change", () => {
@@ -16,14 +7,6 @@ describe("isUnfinished", () => {
     expect(isUnfinished("processing")).toBe(true);
     expect(isUnfinished("completed")).toBe(false);
     expect(isUnfinished("failed")).toBe(false);
-  });
-});
-
-describe("newIdempotencyKey", () => {
-  it("returns a fresh 32-character hex key each time", () => {
-    const key = newIdempotencyKey();
-    expect(key).toMatch(/^[0-9a-f]{32}$/);
-    expect(newIdempotencyKey()).not.toBe(key);
   });
 });
 
@@ -101,16 +84,20 @@ describe("error handling", () => {
     await expect(listJobs()).rejects.toMatchObject({ code: "HTTP_500", message: "" });
   });
 
-  it("raises NetworkError when the request cannot be sent", async () => {
-    stubFetch(() => {
-      throw new TypeError("Failed to fetch");
-    });
-    await expect(listJobs()).rejects.toBeInstanceOf(NetworkError);
-  });
-
-  it("raises NetworkError when a success response is not JSON", async () => {
-    stubFetch(() => new Response("<html></html>", { status: 200 }));
-    await expect(listJobs()).rejects.toBeInstanceOf(NetworkError);
+  // Pages treat anything but an ApiError as a connection problem, never a failed job.
+  it.each<[string, () => Response]>([
+    [
+      "the request cannot be sent",
+      () => {
+        throw new TypeError("Failed to fetch");
+      },
+    ],
+    ["a success response is not JSON", () => new Response("<html></html>", { status: 200 })],
+  ])("does not report an API error when %s", async (_name, reply) => {
+    stubFetch(reply);
+    const error = await listJobs().catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(ApiError);
   });
 });
 
@@ -143,45 +130,5 @@ describe("getJob", () => {
     const fetchMock = stubFetch(() => json({ job_id: JOB_ID, status: "queued" }));
     await getJob(JOB_ID, null);
     expect(fetchMock.mock.calls[0]?.[1]?.signal).toBeInstanceOf(AbortSignal);
-  });
-});
-
-describe("downloadCaptions", () => {
-  it("saves the VTT under the job ID and releases the object URL later", async () => {
-    vi.useFakeTimers();
-    const createObjectURL = vi.fn(() => "blob:captions");
-    const revokeObjectURL = vi.fn();
-    vi.stubGlobal("URL", Object.assign(URL, { createObjectURL, revokeObjectURL }));
-    const clicked: { href: string; download: string }[] = [];
-    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
-      this: HTMLAnchorElement,
-    ) {
-      clicked.push({ href: this.href, download: this.download });
-    });
-    const fetchMock = stubFetch(() => new Response("WEBVTT\n", { status: 200 }));
-
-    await downloadCaptions(JOB_ID, TOKEN);
-
-    expect(fetchMock.mock.calls[0]?.[0]).toBe(`/api/jobs/${JOB_ID}/result/`);
-    expect(clicked).toEqual([{ href: "blob:captions", download: `${JOB_ID}.vtt` }]);
-    expect(document.querySelector("a")).toBeNull();
-    // Releasing it in the same tick cancels the download in Safari.
-    expect(revokeObjectURL).not.toHaveBeenCalled();
-    vi.runAllTimers();
-    expect(revokeObjectURL).toHaveBeenCalledWith("blob:captions");
-  });
-
-  it("reports 409 when the caption file is gone", async () => {
-    stubFetch(() => apiError(409, "RESULT_NOT_AVAILABLE", "Captions are not available."));
-    await expect(downloadCaptions(JOB_ID, null)).rejects.toMatchObject({ status: 409 });
-  });
-
-  it("raises NetworkError when the file body cannot be read", async () => {
-    stubFetch(() => {
-      const response = new Response("WEBVTT\n", { status: 200 });
-      vi.spyOn(response, "blob").mockRejectedValue(new TypeError("aborted"));
-      return response;
-    });
-    await expect(downloadCaptions(JOB_ID, null)).rejects.toBeInstanceOf(NetworkError);
   });
 });
