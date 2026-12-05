@@ -74,7 +74,6 @@ class JobsApiTests(TestCase):
         cookie_name = settings.SESSION_COOKIE_NAME
         self.assertNotIn(cookie_name, browser.cookies)
         self.assertIn(cookie_name, self._start_session(browser).cookies)
-        self.assertNotIn(cookie_name, self._start_session(browser).cookies)
         self.assertEqual(Job.objects.count(), 0)
 
     def test_submit_without_session_creates_no_job(self):
@@ -241,6 +240,15 @@ class JobsApiTests(TestCase):
 
         self.assertEqual([item["job_id"] for item in list_a], [res_a.json()["job_id"]])
         self.assertEqual([item["job_id"] for item in list_b], [res_b.json()["job_id"]])
+
+    def test_each_visit_renews_session_cookie_and_keeps_jobs(self):
+        job_id = self._post_job(self.client, "https://youtu.be/dQw4w9WgXcQ").json()[
+            "job_id"
+        ]
+        listing = self.client.get("/api/jobs/")
+        renewed = listing.cookies[settings.SESSION_COOKIE_NAME]
+        self.assertEqual(renewed["max-age"], settings.SESSION_COOKIE_AGE)
+        self.assertEqual([item["job_id"] for item in listing.json()["jobs"]], [job_id])
 
     def test_job_detail_authorizes_bearer_or_session_cookie(self):
         create_res = self._post_job(self.client, "https://youtu.be/dQw4w9WgXcQ")
