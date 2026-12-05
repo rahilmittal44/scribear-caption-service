@@ -59,7 +59,8 @@ def run(action, job_id, task_id):
             marker.is_file, START_WAIT_SECONDS, "Worker never reached transcription"
         )
         job.refresh_from_db()
-        assert job.state == Job.State.CAPTIONING and job.captioning_attempts == 1
+        assert job.state == Job.State.CAPTIONING
+        assert job.captioning_attempts == 1
         assert task_id in registry.get_job_ids(cleanup=False)
         print("First worker reached transcription and registered its execution")
         return
@@ -93,10 +94,8 @@ def run(action, job_id, task_id):
 
     assert action == "recover", "The first worker should die with its container"
     job.refresh_from_db()
-    assert (
-        job.state == Job.State.COMPLETED
-        and job.captioning_attempts == MAX_CAPTIONING_ATTEMPTS
-    )
+    assert job.state == Job.State.COMPLETED
+    assert job.captioning_attempts == MAX_CAPTIONING_ATTEMPTS
     assert queue.fetch_job(task_id).get_status() == JobStatus.FINISHED
     assert task_id not in registry.get_job_ids(cleanup=False)
     assert task_id not in queue.get_job_ids()
