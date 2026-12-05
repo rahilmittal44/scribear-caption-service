@@ -2,17 +2,20 @@
 
 import base64
 import hashlib
-import http.client
 import io
 import json
-import os
 import re
 import subprocess
 import tempfile
 import wave
+from functools import cache
 from http import HTTPStatus
 from pathlib import Path
 
+from openai import APIStatusError, OpenAI
+from pydantic import ValidationError
+
+from .config import GREEDY_TEMPERATURE, PROMPT, LumenSettings
 from .webvtt import CENTISECONDS_PER_SECOND, to_webvtt
 
 # Decode and upload the same mono, 16-bit PCM format in every chunk.
@@ -21,18 +24,8 @@ MONO_CHANNELS = 1
 PCM_SAMPLE_WIDTH_BYTES = 2
 FRAMES_PER_CS = SAMPLE_RATE_HZ // CENTISECONDS_PER_SECOND
 
-LUMEN_TIMEOUT_SECONDS = 240
-LUMEN_MAX_OUTPUT_TOKENS = 3072
 HTTP_ERROR_EXCERPT_CHARS = 500
 FFMPEG_ERROR_TAIL_CHARS = 1200
-GREEDY_TEMPERATURE = 0
-
-MODEL = "granite-speech-4.1-2b-plus"
-PROMPT = (
-    "<|audio|> Timestamps: Transcribe the speech. After each word, add a timestamp "
-    "tag showing the end time in centiseconds, e.g. hello [T:45] world [T:82]"
-)
-
 
 # All boundaries use integer centiseconds on the original audio timeline.
 MAX_CHUNK_CS = 12_000
@@ -67,68 +60,63 @@ def spans(total, silences):
         start = max(stop, right - SILENCE_PADDING_CS)
 
 
-def timestamped_text(audio, key):
-    payload = {
-        "model": MODEL,
-        "temperature": GREEDY_TEMPERATURE,
-        "max_tokens": LUMEN_MAX_OUTPUT_TOKENS,
-        "messages": [
-            {
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": PROMPT},
-                    {
-                        "type": "input_audio",
-                        "input_audio": {
-                            "data": base64.b64encode(audio).decode(),
-                            "format": "wav",
-                        },
-                    },
-                ],
-            }
-        ],
-    }
-    conn = http.client.HTTPSConnection(
-        "lumen.ncsa.illinois.edu", timeout=LUMEN_TIMEOUT_SECONDS
+@cache
+def _lumen(settings: LumenSettings) -> OpenAI:
+    """One client per settings, so chunks reuse the same HTTPS connection."""
+    return OpenAI(
+        api_key=settings.api_key.get_secret_value(),
+        base_url=settings.base_url,
+        timeout=settings.timeout_seconds,
+        max_retries=settings.max_retries,
     )
-    try:
-        conn.request(
-            "POST",
-            "/v1/chat/completions",
-            json.dumps(payload),
-            {"Authorization": "Bearer " + key, "Content-Type": "application/json"},
+
+
+def _exceeds_capacity(error):
+    """Lumen answers 413 for a large upload, or 400 naming the context limit."""
+    if error.status_code == HTTPStatus.REQUEST_ENTITY_TOO_LARGE:
+        return True
+    return error.status_code == HTTPStatus.BAD_REQUEST and bool(
+        re.search(
+            "context length|context window|maximum context|too many tokens",
+            str(error.message),
+            re.IGNORECASE,
         )
-        response = conn.getresponse()
-        body = response.read()
-        if response.status != HTTPStatus.OK:
-            message = body.decode(errors="replace")[:HTTP_ERROR_EXCERPT_CHARS]
-            if response.status in (
-                HTTPStatus.BAD_REQUEST,
-                HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
-            ) and (
-                response.status == HTTPStatus.REQUEST_ENTITY_TOO_LARGE
-                or re.search(
-                    "context length|context window|maximum context|too many tokens",
-                    message,
-                    re.IGNORECASE,
-                )
-            ):
-                raise OverflowError("Chunk exceeds Lumen's request capacity")
-            raise RuntimeError(f"Lumen HTTP {response.status}: {message}")
-        choices = json.loads(body).get("choices")
-        if not choices or not isinstance(choices[0], dict):
-            raise ValueError("Lumen returned no transcription choice")
-        choice = choices[0]
-        if choice["finish_reason"] == "length":
-            raise OverflowError("Timestamp transcript reached its output limit")
-        if choice["finish_reason"] != "stop":
-            raise RuntimeError(f"Incomplete response: {choice['finish_reason']}")
-        text = choice.get("message", {}).get("content")
-        if not isinstance(text, str) or not text.strip():
-            raise ValueError("Lumen returned an empty transcription")
-        return text
-    finally:
-        conn.close()
+    )
+
+
+def timestamped_text(audio, settings: LumenSettings):
+    audio_part = {
+        "type": "input_audio",
+        "input_audio": {"data": base64.b64encode(audio).decode(), "format": "wav"},
+    }
+    try:
+        completion = _lumen(settings).chat.completions.create(
+            model=settings.model,
+            temperature=GREEDY_TEMPERATURE,
+            max_tokens=settings.max_output_tokens,
+            messages=[
+                {
+                    "role": "user",
+                    "content": [{"type": "text", "text": PROMPT}, audio_part],
+                }
+            ],
+        )
+    except APIStatusError as error:
+        if _exceeds_capacity(error):
+            raise OverflowError("Chunk exceeds Lumen's request capacity") from error
+        excerpt = str(error.message)[:HTTP_ERROR_EXCERPT_CHARS]
+        raise RuntimeError(f"Lumen HTTP {error.status_code}: {excerpt}") from error
+    if not completion.choices:
+        raise ValueError("Lumen returned no transcription choice")
+    choice = completion.choices[0]
+    if choice.finish_reason == "length":
+        raise OverflowError("Timestamp transcript reached its output limit")
+    if choice.finish_reason != "stop":
+        raise RuntimeError(f"Incomplete response: {choice.finish_reason}")
+    text = choice.message.content
+    if not text or not text.strip():
+        raise ValueError("Lumen returned an empty transcription")
+    return text
 
 
 def atomic_save(path, text):
@@ -139,7 +127,7 @@ def atomic_save(path, text):
     Path(f.name).replace(path)
 
 
-def caption_span(wav, start, end, cache, key):
+def caption_span(wav, start, end, cache, settings):
     wav.setpos(start * FRAMES_PER_CS)
     pcm = wav.readframes((end - start) * FRAMES_PER_CS)
     digest = hashlib.sha256(pcm).hexdigest()
@@ -155,7 +143,7 @@ def caption_span(wav, start, end, cache, key):
             out.setframerate(SAMPLE_RATE_HZ)
             out.writeframes(pcm)
         try:
-            entry = {"text": timestamped_text(buf.getvalue(), key)}
+            entry = {"text": timestamped_text(buf.getvalue(), settings)}
         except OverflowError:
             if end - start <= SPLIT_STOP_CS:
                 raise
@@ -166,8 +154,8 @@ def caption_span(wav, start, end, cache, key):
             raise ValueError("Invalid cached chunk boundary")
         if not cached:
             atomic_save(saved, json.dumps(entry))
-        return caption_span(wav, start, mid, cache, key) + caption_span(
-            wav, mid, end, cache, key
+        return caption_span(wav, start, mid, cache, settings) + caption_span(
+            wav, mid, end, cache, settings
         )
     text = entry["text"]
     if re.fullmatch(r"(?:\s*_\s*\[T:\d{1,3}\]\s*)+", text):
@@ -181,17 +169,31 @@ def caption_span(wav, start, end, cache, key):
     return [cues] if cues else []
 
 
+def _settings_from_environment() -> LumenSettings:
+    try:
+        return LumenSettings()
+    except ValidationError as error:
+        # Name the variables only. Their values could include the API key.
+        names = ", ".join(
+            f"LUMEN_{error['loc'][0]}".upper() for error in error.errors()
+        )
+        raise ValueError(f"Check the Lumen settings: {names}") from None
+
+
 def caption_file(
-    audio: Path, output: Path, *, key: str | None = None, ffmpeg="ffmpeg"
+    audio: Path,
+    output: Path,
+    *,
+    settings: LumenSettings | None = None,
+    ffmpeg="ffmpeg",
 ) -> Path:
     """Transcribe a recording and atomically publish its WebVTT file.
 
     The job worker supplies output as job_dir / f"{job_id}.vtt", using the
-    same job ID returned to the user when the video was submitted.
+    same job ID returned to the user when the video was submitted. Without
+    settings, the LUMEN_* environment variables configure the Lumen client.
     """
-    key = key or os.environ.get("LUMEN_API_KEY")
-    if not key:
-        raise ValueError("Captioning requires LUMEN_API_KEY")
+    settings = settings or _settings_from_environment()
     if not audio.is_file():
         raise ValueError(f"Audio file does not exist: {audio}")
     if output.suffix.lower() != ".vtt" or output.resolve() == audio.resolve():
@@ -239,7 +241,7 @@ def caption_file(
             total_cs = (wav.getnframes() + FRAMES_PER_CS - 1) // FRAMES_PER_CS
             cues = []
             for start, end in spans(total_cs, silences):
-                cues.extend(caption_span(wav, start, end, cache, key))
+                cues.extend(caption_span(wav, start, end, cache, settings))
     if not cues:
         raise ValueError("No speech cues returned")
     atomic_save(output, "WEBVTT\n\n" + "\n".join(cues))

@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from captioning import caption_file
+from captioning import LumenSettings, caption_file
 
 
 def check_container(jobs_root):
@@ -23,7 +23,9 @@ def check_container(jobs_root):
         with patch(
             "captioning.lecture.timestamped_text", return_value="hello [T:80]"
         ) as lumen:
-            caption_file(media, output, key="offline-smoke-test")
+            caption_file(
+                media, output, settings=LumenSettings(api_key="offline-smoke-test")
+            )
             lumen.assert_called_once()
         assert output.read_text() == "WEBVTT\n\n00:00:00.000 --> 00:00:00.800\nhello\n"
         print("Captioning smoke test passed")

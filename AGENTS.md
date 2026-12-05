@@ -31,6 +31,7 @@ most of them; the rest are checked in review.
 | Worker and queue code | `api/caption_jobs.py`, `api/caption_queue.py` |
 | One-off operations | A management command in `api/management/commands/` |
 | Speech-to-text and WebVTT | `backend/captioning/` |
+| Lumen settings and prompt | `backend/captioning/config.py`, overridden by `LUMEN_*` variables |
 | Website pages and components | `web/src/pages/`, `web/src/components/` |
 | Website API client and polling | `web/src/lib/` |
 
@@ -116,6 +117,10 @@ most of them; the rest are checked in review.
   `.env.example` aligned with the variable names and use placeholders for
   credentials. Exclude secrets from diffs, logs, and test fixtures.
 - CI and the pre-commit hook scan for secrets with gitleaks.
+- Captioning reads its settings only through `LumenSettings`, which keeps the
+  API key in a `SecretStr`. Ruff bans `os.environ` and `os.getenv` in
+  `backend/captioning/`, and a pre-commit hook allows `get_secret_value()`
+  only where `lecture.py` hands the key to the Lumen client.
 
 ## Tests
 
