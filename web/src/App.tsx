@@ -18,11 +18,9 @@ import { Home } from "./pages/Home";
 import { Track } from "./pages/Track";
 
 function NotFound() {
-  useEffect(() => {
-    document.title = "Page not found · ScribeAR Captions";
-  }, []);
   return (
     <main className="page page-track" tabIndex={-1}>
+      <title>Page not found · ScribeAR Captions</title>
       <Unavailable icon="linkoff" title="Page not found">
         This address doesn’t match a page on this site. Check the link, or start from the home page.
       </Unavailable>

@@ -275,13 +275,24 @@ test.describe("Tracking page", () => {
 });
 
 test.describe("Site", () => {
+  test("loads every script, style and font within its Content Security Policy", async ({
+    page,
+  }) => {
+    const blocked: string[] = [];
+    page.on("console", (message) => {
+      if (message.text().includes("Content Security Policy")) blocked.push(message.text());
+    });
+    await submit(page);
+    await page.evaluate(() => document.fonts.ready);
+    expect(blocked).toEqual([]);
+  });
+
   test("keeps stepper labels whole in a wide fallback font", async ({ browser }) => {
     // The site's CSP blocks inline styles, including the font override this test adds.
     const context = await browser.newContext({
       viewport: { width: 320, height: PHONE_HEIGHT },
       bypassCSP: true,
     });
-    await context.route(/fonts\.(googleapis|gstatic)\.com/, (route) => route.abort());
     const page = await context.newPage();
     await submit(page);
     await expect(page.locator(".step-label")).toHaveCount(3);

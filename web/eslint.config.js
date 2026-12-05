@@ -27,4 +27,13 @@ export default tseslint.config(
     },
   },
   { files: ["eslint.config.js"], extends: [tseslint.configs.disableTypeChecked] },
+  {
+    // A classic script that runs before the app, so it stays plain JavaScript.
+    files: ["public/theme.js"],
+    extends: [tseslint.configs.disableTypeChecked],
+    languageOptions: {
+      sourceType: "script",
+      globals: { document: "readonly", localStorage: "readonly", matchMedia: "readonly" },
+    },
+  },
 );

@@ -6,7 +6,7 @@ const STORAGE_KEY = "scribear.theme";
 
 export function useTheme(): { theme: Theme; toggleTheme: () => void } {
   const [theme, setTheme] = useState<Theme>(
-    // index.html sets the starting theme before the first paint.
+    // public/theme.js sets the starting theme before the first paint.
     () => (document.documentElement.dataset.theme === "dark" ? "dark" : "light"),
   );
 
