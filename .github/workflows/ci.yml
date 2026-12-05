@@ -16,7 +16,7 @@ env:
   # Coverage.py's own total mixes lines and branches, so it is reported but
   # not gated. See .github/scripts/check_branch_coverage.py.
   API_BRANCH_COVERAGE_MIN_PERCENT: '79'
-  CAPTIONING_BRANCH_COVERAGE_MIN_PERCENT: '43'
+  CAPTIONING_BRANCH_COVERAGE_MIN_PERCENT: '64'
   WORKER_BRANCH_COVERAGE_MIN_PERCENT: '60'
   # Vitest reports branches separately, so its threshold is already branch-only.
   FRONTEND_BRANCH_COVERAGE_MIN_PERCENT: '98'
@@ -139,7 +139,9 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/coverage-venv"
           coverage="$RUNNER_TEMP/coverage-venv/bin/coverage"
-          "$RUNNER_TEMP/coverage-venv/bin/pip" install --no-deps -r backend/requirements-dev.txt
+          # Captioning calls Lumen through the openai package, a runtime pin.
+          "$RUNNER_TEMP/coverage-venv/bin/pip" install --no-deps \
+            -r backend/requirements.txt -r backend/requirements-dev.txt
           export COVERAGE_FILE="$RUNNER_TEMP/captioning.coverage"
           # Captioning runs without Django, so pytest-django stays off.
           PYTHONPATH=backend "$coverage" run --branch --source=captioning \

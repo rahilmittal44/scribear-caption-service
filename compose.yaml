@@ -6,7 +6,14 @@ x-django: &django
   volumes:
     - job-media:/data
   environment:
+    # Lumen settings. Empty values fall back to the defaults in
+    # backend/captioning/config.py.
     LUMEN_API_KEY: ${LUMEN_API_KEY:-}
+    LUMEN_BASE_URL: ${LUMEN_BASE_URL:-}
+    LUMEN_MODEL: ${LUMEN_MODEL:-}
+    LUMEN_TIMEOUT_SECONDS: ${LUMEN_TIMEOUT_SECONDS:-}
+    LUMEN_MAX_RETRIES: ${LUMEN_MAX_RETRIES:-}
+    LUMEN_MAX_OUTPUT_TOKENS: ${LUMEN_MAX_OUTPUT_TOKENS:-}
     # Refuse to start without explicit secrets so a deployment never signs
     # sessions or tracking links with the public development values.
     DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?Set DJANGO_SECRET_KEY in .env}

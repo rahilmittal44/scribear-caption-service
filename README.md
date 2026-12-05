@@ -145,11 +145,28 @@ captions_path = caption_file(media_path, job_dir / f"{job_id}.vtt")
 ```
 
 Both arguments are `pathlib.Path` objects. The backend image includes FFmpeg
-and the captioning package. Compose passes `LUMEN_API_KEY` from the local
-environment or ignored `.env` file to the backend at runtime. The named
+and the captioning package. Compose passes the `LUMEN_*` variables from the
+local environment or ignored `.env` file to the backend at runtime. The named
 `job-media` volume stores media under `/data/jobs/<job_id>/`. Successful
 chunks are cached beside the output for retries. The function returns the
 finished VTT path after the file is written and raises on failure.
+
+Lumen settings live in `backend/captioning/config.py`. Each one can be
+overridden by an environment variable; an empty variable keeps the default:
+
+| Variable | Default |
+| --- | --- |
+| `LUMEN_API_KEY` | none, required |
+| `LUMEN_BASE_URL` | `https://lumen.ncsa.illinois.edu/v1` |
+| `LUMEN_MODEL` | `granite-speech-4.1-2b-plus` |
+| `LUMEN_TIMEOUT_SECONDS` | `240` |
+| `LUMEN_MAX_RETRIES` | `2`, for rate limits, server errors and dropped connections |
+| `LUMEN_MAX_OUTPUT_TOKENS` | `3072` |
+
+The prompt is not a variable. It asks for the `[T:<centiseconds>]` tags that
+`webvtt.py` parses, so changing it means changing the parser and its tests.
+A missing or malformed setting fails the job with a message that names the
+variable, never its value.
 
 To check the captioning pipeline inside a running container with a fixed Lumen
 response, run `docker compose exec -T backend python - < backend/tests/smoke/container_smoke.py`.
@@ -251,7 +268,8 @@ Tests live in five places:
   `helpers.py`.
 - `backend/tests/`: captioning unit tests that run without Django or Docker:
   `PYTHONPATH=backend pytest -p no:django backend/tests` after installing
-  `backend/requirements-dev.txt`.
+  `backend/requirements.txt` and `backend/requirements-dev.txt`. Lumen calls
+  are answered by fixed responses through httpx's `MockTransport`.
 - `backend/tests/smoke/`: Docker scripts that exercise real workers, Redis,
   and FFmpeg. CI runs each one explicitly, so add a step to
   `.github/workflows/ci.yml` for a new smoke script.
