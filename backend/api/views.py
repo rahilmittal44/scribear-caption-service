@@ -1,5 +1,6 @@
 import json
 from functools import wraps
+from urllib.parse import urlencode
 
 from django.conf import settings
 from django.core.exceptions import RequestDataTooBig
@@ -107,11 +108,26 @@ def _public_error(job: Job) -> dict[str, str] | None:
     }
 
 
+def _tracking_url(job: Job) -> str:
+    """The shareable link. The token sits in the fragment, which browsers never send."""
+    return f"{job.tracking_path}#token={sign_tracking_token(job.id)}"
+
+
+def _result_url(job: Job) -> str | None:
+    """A download link that works on its own. The browser cannot add a header to a
+    plain link, so the token goes in the query string."""
+    if job.result_url is None:
+        return None
+    return f"{job.result_url}?{urlencode({'token': sign_tracking_token(job.id)})}"
+
+
 def _job_detail(job: Job) -> dict:
+    # Only someone already allowed to see the job receives these links.
     return {
         "job_id": str(job.id),
         "status": job.public_status,
-        "result_url": job.result_url,
+        "tracking_url": _tracking_url(job),
+        "result_url": _result_url(job),
         "error": _public_error(job),
     }
 
@@ -120,7 +136,6 @@ def _job_summary(job: Job) -> dict:
     return {
         **_job_detail(job),
         "media_url": job.media_url,
-        "tracking_url": job.tracking_path,
         "created_at": job.created_at.isoformat(),
     }
 
@@ -130,7 +145,7 @@ def _accepted(job: Job) -> JsonResponse:
         {
             "job_id": str(job.id),
             "status": job.public_status,
-            "tracking_url": f"{job.tracking_path}#token={sign_tracking_token(job.id)}",
+            "tracking_url": _tracking_url(job),
         },
         status=202,
     )

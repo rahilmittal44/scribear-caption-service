@@ -6,6 +6,7 @@ from pathlib import Path
 from django.conf import settings
 from django.test import Client, TestCase, override_settings
 
+from api.auth import sign_tracking_token
 from api.models import Job
 
 
@@ -257,12 +258,19 @@ class JobsApiTests(TestCase):
         forbidden = anon.get(f"/api/jobs/{job_id}/")
         self.assertEqual(forbidden.status_code, 403)
 
-        # Explicit bad Bearer token is rejected even on the owning session.
+        # A bad token does not lock out the session that submitted the job...
         bad_bearer = self.client.get(
             f"/api/jobs/{job_id}/",
             HTTP_AUTHORIZATION="Bearer wrong-token",
         )
-        self.assertEqual(bad_bearer.status_code, 403)
+        self.assertEqual(bad_bearer.status_code, 200)
+
+        # ...and gives a separate browser nothing.
+        anon_bad_bearer = anon.get(
+            f"/api/jobs/{job_id}/",
+            HTTP_AUTHORIZATION="Bearer wrong-token",
+        )
+        self.assertEqual(anon_bad_bearer.status_code, 403)
 
         # Valid Bearer token works from a separate browser without cookies.
         with_bearer = anon.get(
@@ -272,17 +280,27 @@ class JobsApiTests(TestCase):
         self.assertEqual(with_bearer.status_code, 200)
         self.assertEqual(with_bearer.json()["job_id"], job_id)
 
-        # Malformed Authorization headers are rejected even on the owning session.
+        # A malformed Authorization header carries no token.
         for header in (f"Token {token}", f"Bearer {token} extra", "Bearer"):
             with self.subTest(header=header):
-                malformed = self.client.get(
-                    f"/api/jobs/{job_id}/", HTTP_AUTHORIZATION=header
-                )
+                malformed = anon.get(f"/api/jobs/{job_id}/", HTTP_AUTHORIZATION=header)
                 self.assertEqual(malformed.status_code, 403)
+
+        # A download link carries the token in the query string instead.
+        with_query = anon.get(f"/api/jobs/{job_id}/", {"token": token})
+        self.assertEqual(with_query.status_code, 200)
 
         # Unknown job ID returns 404.
         missing = self.client.get(f"/api/jobs/{uuid.uuid4()}/")
         self.assertEqual(missing.status_code, 404)
+
+    def test_job_list_includes_each_shareable_tracking_link(self):
+        created = self._post_job(self.client, "https://youtu.be/dQw4w9WgXcQ").json()
+
+        listed = self.client.get("/api/jobs/").json()["jobs"]
+
+        self.assertEqual(listed[0]["tracking_url"], created["tracking_url"])
+        self.assertIn("#token=", listed[0]["tracking_url"])
 
     def test_failed_job_exposes_safe_error_only(self):
         create_res = self._post_job(self.client, "https://youtu.be/dQw4w9WgXcQ")
@@ -300,6 +318,7 @@ class JobsApiTests(TestCase):
             {
                 "job_id": str(job.id),
                 "status": "failed",
+                "tracking_url": f"/jobs/{job.id}#token={sign_tracking_token(job.id)}",
                 "result_url": None,
                 "error": {
                     "code": "VIDEO_UNAVAILABLE",
@@ -344,7 +363,15 @@ class JobsApiTests(TestCase):
                 f"/api/jobs/{job_id}/", HTTP_AUTHORIZATION=f"Bearer {token}"
             )
             self.assertEqual(detail.json()["status"], "completed")
-            self.assertEqual(detail.json()["result_url"], f"/api/jobs/{job_id}/result/")
+            result_url = detail.json()["result_url"]
+            self.assertTrue(result_url.startswith(f"/api/jobs/{job_id}/result/?token="))
+            # The link alone downloads the file, with no cookie or header.
+            linked = Client().get(result_url)
+            self.assertEqual(linked.status_code, 200)
+            self.assertIn(b"WEBVTT", b"".join(linked.streaming_content))
+            self.assertEqual(
+                detail.json()["tracking_url"], create_res.json()["tracking_url"]
+            )
 
             other_job_id = uuid.uuid4()
             other_file = (
