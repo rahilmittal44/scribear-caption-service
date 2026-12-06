@@ -1,7 +1,8 @@
 # Dependabot opens one grouped pull request per ecosystem each month.
 # CI must pass before merging; Docker and Action updates keep their SHA pins.
 # Major upgrades (and new Python, Postgres or Redis versions) are deliberate
-# changes we make ourselves, so Dependabot skips them.
+# changes we make ourselves, so Dependabot skips them, except for Python
+# packages: see the pip entry.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -15,6 +16,10 @@ updates:
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
 
+  # Python majors arrive as separate pull requests instead of being skipped.
+  # yt-dlp's version starts with the year, so each January release looks like
+  # a major update, and a stale yt-dlp stops downloading when YouTube changes.
+  # A major update of any other package is still reviewed on its own.
   - package-ecosystem: pip
     directory: /backend
     schedule:
@@ -22,8 +27,10 @@ updates:
     groups:
       python:
         patterns: ["*"]
+        update-types: ["minor", "patch"]
     ignore:
-      - dependency-name: "*"
+      # Django moves between LTS releases (5.2, then 6.2) when we choose to.
+      - dependency-name: "django"
         update-types: ["version-update:semver-major"]
 
   - package-ecosystem: npm

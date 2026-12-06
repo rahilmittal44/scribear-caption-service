@@ -114,6 +114,20 @@ def test_rejects_job_already_captioning(job, caption_file):
     caption_file.assert_not_called()
 
 
+@pytest.mark.parametrize("absolute", [False, True], ids=["missing", "absolute"])
+def test_rejects_missing_or_absolute_media_location(
+    job, data_dir, caption_file, absolute
+):
+    # Stored paths are relative to /data, so an absolute one is never trusted.
+    job.media_location = str(data_dir / job.media_location) if absolute else ""
+    job.save(update_fields=["media_location"])
+
+    with pytest.raises(CommandError, match="Job must point to an existing media file"):
+        run_command(job)
+
+    caption_file.assert_not_called()
+
+
 def test_rejects_media_outside_job_directory(job, data_dir, caption_file):
     other_media = data_dir / "other.wav"
     other_media.touch()

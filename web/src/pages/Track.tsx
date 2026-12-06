@@ -1,5 +1,4 @@
 import { useQuery } from "@tanstack/react-query";
-import { useEffect } from "react";
 import { Link, useLocation } from "react-router";
 
 import { Badge } from "../components/Badge";
@@ -47,12 +46,9 @@ function checkedLine(failing: boolean, unfinished: boolean, checkedAt: number): 
 }
 
 export function Track({ jobId }: { jobId: string }) {
-  useEffect(() => {
-    document.title = "Job status · ScribeAR Captions";
-  }, []);
-
   return (
     <main className="page page-track" tabIndex={-1}>
+      <title>Job status · ScribeAR Captions</title>
       <BackLink />
       <TrackJob jobId={jobId} />
     </main>
