@@ -15,11 +15,8 @@ env:
   # below the baselines measured on main. Raise them when coverage improves.
   # Coverage.py's own total mixes lines and branches, so it is reported but
   # not gated. See .github/scripts/check_branch_coverage.py.
-  API_BRANCH_COVERAGE_MIN_PERCENT: '79'
-  CAPTIONING_BRANCH_COVERAGE_MIN_PERCENT: '64'
-  WORKER_BRANCH_COVERAGE_MIN_PERCENT: '60'
-  # Vitest reports branches separately, so its threshold is already branch-only.
-  FRONTEND_BRANCH_COVERAGE_MIN_PERCENT: '98'
+  API_BRANCH_COVERAGE_MIN_PERCENT: '95'
+  CAPTIONING_BRANCH_COVERAGE_MIN_PERCENT: '80'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
@@ -86,7 +83,7 @@ jobs:
           persist-credentials: false
       - name: Use example environment
         run: cp .env.example .env
-      - name: Build and start website and backend
+      - name: Build and start Nginx, backend and database
         run: docker compose up --build --detach --wait --wait-timeout 90 web
       - name: Check Django configuration and migrations
         run: |
@@ -114,10 +111,16 @@ jobs:
             /tmp/coverage-venv/bin/python -m coverage json -q -o - \
             --omit '*/migrations/*,*/tests/*' \
             | python3 .github/scripts/check_branch_coverage.py "Django API" "$API_BRANCH_COVERAGE_MIN_PERCENT"
-      - name: Check website and API
+      - name: Check the website through Nginx
         run: |
           curl --fail --silent --show-error http://127.0.0.1:8080/ | grep -F '<title>ScribeAR Captions</title>'
-          curl --fail --silent --show-error http://127.0.0.1:8080/api/health/ | python3 -c 'import json, sys; assert json.load(sys.stdin) == {"status": "ok"}'
+          curl --fail --silent --show-error http://127.0.0.1:8080/health/ | grep -Fx ok
+          headers=$(curl --fail --silent --show-error --head http://127.0.0.1:8080/)
+          grep -i '^content-security-policy: default-src' <<< "$headers"
+          # no-referrer would make browsers send "Origin: null" on the form post,
+          # which Django's CSRF check refuses (see SECURE_REFERRER_POLICY).
+          grep -i '^referrer-policy: same-origin' <<< "$headers"
+          curl --fail --silent --show-error --head http://127.0.0.1:8080/static/api/pico.classless.min.css | grep -i '^cache-control: public'
       - name: Show service logs on failure
         if: failure()
         run: docker compose logs --no-color
@@ -126,7 +129,7 @@ jobs:
         run: docker compose down --volumes
 
   caption:
-    name: RQ + Redis smoke
+    name: Captioning, types and worker
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -135,13 +138,24 @@ jobs:
           persist-credentials: false
       - name: Use example environment
         run: cp .env.example .env
+      - name: Install Python packages
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --no-deps \
+            -r backend/requirements.txt -r backend/requirements-dev.txt
+      - name: Type-check with mypy
+        env:
+          # The Django plugin loads settings, which need these; mypy never connects.
+          DJANGO_SECRET_KEY: type-check-only
+          DJANGO_ALLOWED_HOSTS: localhost
+          POSTGRES_HOST: localhost
+          POSTGRES_DB: scribear
+          POSTGRES_USER: scribear
+          POSTGRES_PASSWORD: type-check-only
+        run: '"$RUNNER_TEMP/venv/bin/mypy"'
       - name: Test captioning logic with branch coverage
         run: |
-          python3 -m venv "$RUNNER_TEMP/coverage-venv"
-          coverage="$RUNNER_TEMP/coverage-venv/bin/coverage"
-          # Captioning calls Lumen through the openai package, a runtime pin.
-          "$RUNNER_TEMP/coverage-venv/bin/pip" install --no-deps \
-            -r backend/requirements.txt -r backend/requirements-dev.txt
+          coverage="$RUNNER_TEMP/venv/bin/coverage"
           export COVERAGE_FILE="$RUNNER_TEMP/captioning.coverage"
           # Captioning runs without Django, so pytest-django stays off.
           PYTHONPATH=backend "$coverage" run --branch --source=captioning \
@@ -153,64 +167,15 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           "$coverage" json -q -o - \
             | python3 .github/scripts/check_branch_coverage.py Captioning "$CAPTIONING_BRANCH_COVERAGE_MIN_PERCENT"
-      - name: Build backend and start dependencies
-        run: docker compose up --build --detach --wait --wait-timeout 90 backend redis
-      - name: Exercise captioning inside the backend container
+      - name: Build backend and start the database
+        run: docker compose up --build --detach --wait --wait-timeout 90 backend
+      - name: Exercise captioning and the YouTube runtime inside the backend container
         run: docker compose exec -T backend python - < backend/tests/smoke/container_smoke.py
-      - name: Exercise caption jobs through Redis with branch coverage
+      - name: Caption a job with a real worker, then recover a killed worker
         run: |
-          coverage_dir="$RUNNER_TEMP/worker-coverage"
-          rcfile=backend/tests/smoke/worker.coveragerc
-          # The worker runs as an unprivileged user and writes one file per process.
-          mkdir -m 777 "$coverage_dir"
           docker compose run --build --rm --no-deps -T \
-            -v "$PWD/backend/tests/smoke:/smoke-tests:ro" -v "$coverage_dir:/coverage" \
-            -v "$PWD/backend/requirements-dev.txt:/requirements-dev.txt:ro" \
-            -e PYTHONPATH=/app -e COVERAGE_FILE=/coverage/.coverage caption-worker sh -c '
-              python -m venv --system-site-packages /tmp/coverage-venv
-              /tmp/coverage-venv/bin/pip install --no-cache-dir --no-deps -r /requirements-dev.txt
-              /tmp/coverage-venv/bin/python -m coverage run \
-                --rcfile=/smoke-tests/worker.coveragerc /smoke-tests/caption_worker_smoke.py'
-          coverage="$RUNNER_TEMP/coverage-venv/bin/coverage"
-          export COVERAGE_FILE="$coverage_dir/.coverage"
-          "$coverage" combine --rcfile="$rcfile" "$coverage_dir"
-          "$coverage" report --rcfile="$rcfile" --show-missing
-          {
-            echo '## RQ worker branch coverage'
-            "$coverage" report --rcfile="$rcfile" --show-missing --format=markdown
-          } >> "$GITHUB_STEP_SUMMARY"
-          "$coverage" json --rcfile="$rcfile" -q -o - \
-            | python3 .github/scripts/check_branch_coverage.py "RQ worker" "$WORKER_BRANCH_COVERAGE_MIN_PERCENT"
-      - name: Drain caption jobs after restarting Redis
-        run: |
-          test_mount="$PWD/backend/tests/smoke:/smoke-tests:ro"
-          restart_probe() {
-            docker compose run --rm --no-deps -T -v "$test_mount" -e PYTHONPATH=/app \
-              caption-worker python /smoke-tests/redis_restart_smoke.py "$@"
-          }
-          fixture=$(restart_probe seed)
-          docker compose restart redis
-          docker compose up -d --no-recreate --wait --wait-timeout 30 redis
-          restart_probe drain "$fixture"
-      - name: Recover a job after killing its worker container
-        run: |
-          test_mount="$PWD/backend/tests/smoke:/smoke-tests:ro"
-          probe() {
-            docker compose run --rm --no-deps -T -v "$test_mount" -e PYTHONPATH=/app \
-              caption-worker python /smoke-tests/caption_worker_recovery.py "$@"
-          }
-          fixture=$(probe seed)
-          read -r job_id task_id <<< "$fixture"
-          test -n "$job_id" && test -n "$task_id"
-          victim="caption-recovery-$job_id"
-          trap 'docker rm -f "$victim" >/dev/null 2>&1 || true' EXIT
-          docker compose run -d --no-deps -T --name "$victim" -v "$test_mount" -e PYTHONPATH=/app \
-            caption-worker python /smoke-tests/caption_worker_recovery.py park "$job_id" "$task_id"
-          probe wait-started "$job_id" "$task_id"
-          docker kill --signal KILL "$victim"
-          test "$(docker inspect --format '{{.State.ExitCode}}' "$victim")" = 137
-          probe wait-expired "$job_id" "$task_id"
-          probe recover "$job_id" "$task_id"
+            -v "$PWD/backend/tests/smoke:/smoke-tests:ro" -e PYTHONPATH=/app \
+            caption-worker python /smoke-tests/worker_smoke.py
       - name: Show service logs on failure
         if: failure()
         run: docker compose logs --no-color
@@ -218,83 +183,8 @@ jobs:
         if: always()
         run: docker compose down --volumes
 
-  frontend:
-    name: Frontend
-    runs-on: ubuntu-24.04
-    # Installing the browser's system packages took 9 minutes on one run
-    # when the package mirror was slow; the job normally takes under 4.
-    timeout-minutes: 25
-    defaults:
-      run:
-        working-directory: web
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '24'
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-      - name: Install dependencies
-        run: npm ci
-      - name: Lint, format check and type-check
-        run: |
-          npm run lint
-          npm run format:check
-          npm run typecheck
-      - name: Test frontend with branch coverage
-        env:
-          # Keep colour codes out of the report copied into the run summary.
-          NO_COLOR: '1'
-        run: |
-          # The report counts every file under web/src, including unimported ones.
-          # Write to a file instead of piping to tee, which would hide a failure.
-          status=0
-          npm run coverage -- --coverage.thresholds.branches="$FRONTEND_BRANCH_COVERAGE_MIN_PERCENT" \
-            > "$RUNNER_TEMP/frontend-coverage.txt" 2>&1 || status=$?
-          cat "$RUNNER_TEMP/frontend-coverage.txt"
-          exit "$status"
-      - name: Publish frontend branch coverage
-        if: ${{ always() }}
-        run: |
-          {
-            echo '## Frontend branch coverage'
-            echo '```text'
-            sed -n '/Coverage report from/,$p' "$RUNNER_TEMP/frontend-coverage.txt"
-            echo '```'
-            # The same one-line form the other suites use.
-            jq -r '.total.branches | "- Frontend branch coverage: \(.covered)/\(.total) branches (\(.pct)%)"' \
-              coverage/coverage-summary.json
-          } >> "$GITHUB_STEP_SUMMARY"
-      - name: Build and start website and backend
-        working-directory: .
-        run: |
-          cp .env.example .env
-          docker compose up --build --detach --wait --wait-timeout 120 web
-      - name: Test the website in a browser
-        run: |
-          npx playwright install --with-deps chromium
-          npm run e2e
-      - name: Keep browser traces and screenshots on failure
-        if: ${{ failure() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: playwright-results
-          path: web/test-results
-          if-no-files-found: ignore
-          retention-days: 7
-      - name: Show service logs on failure
-        if: ${{ failure() }}
-        working-directory: .
-        run: docker compose logs --no-color
-      - name: Stop services
-        if: ${{ always() }}
-        working-directory: .
-        run: docker compose down --volumes
-
   smoke:
-    needs: [lint, django, caption, frontend]
+    needs: [lint, django, caption]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -304,9 +194,7 @@ jobs:
           LINT_RESULT: ${{ needs.lint.result }}
           DJANGO_RESULT: ${{ needs.django.result }}
           CAPTION_RESULT: ${{ needs.caption.result }}
-          FRONTEND_RESULT: ${{ needs.frontend.result }}
         run: |
           test "$LINT_RESULT" = success
           test "$DJANGO_RESULT" = success
           test "$CAPTION_RESULT" = success
-          test "$FRONTEND_RESULT" = success

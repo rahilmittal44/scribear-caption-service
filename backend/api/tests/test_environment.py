@@ -3,8 +3,10 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 from scribear.environment import (
+    DEFAULT_MAX_UNFINISHED_JOBS,
     DEFAULT_RECENT_JOBS_LIMIT,
     DEFAULT_SESSION_COOKIE_MAX_AGE_SECONDS,
+    MAX_RECENT_JOBS_LIMIT,
     Environment,
 )
 
@@ -38,6 +40,7 @@ def test_applies_defaults_for_optional_settings(env):
         DEFAULT_SESSION_COOKIE_MAX_AGE_SECONDS
     )
     assert environment.scribear_recent_jobs_limit == DEFAULT_RECENT_JOBS_LIMIT
+    assert environment.scribear_max_unfinished_jobs == DEFAULT_MAX_UNFINISHED_JOBS
     assert environment.scribear_session_cookie_secure is False
     assert environment.scribear_log_level == "INFO"
 
@@ -60,7 +63,8 @@ def test_reads_the_secure_cookie_switch(env, value, expected):
 
 def test_names_every_missing_or_malformed_variable(env):
     env.delenv("DJANGO_SECRET_KEY")
-    env.setenv("SCRIBEAR_RECENT_JOBS_LIMIT", "0")
+    env.setenv("SCRIBEAR_RECENT_JOBS_LIMIT", str(MAX_RECENT_JOBS_LIMIT + 1))
+    env.setenv("SCRIBEAR_MAX_UNFINISHED_JOBS", "0")
     env.setenv("SCRIBEAR_SESSION_COOKIE_SECURE", "maybe")
     env.setenv("SCRIBEAR_LOG_LEVEL", "LOUD")
 
@@ -70,6 +74,7 @@ def test_names_every_missing_or_malformed_variable(env):
     assert {error["loc"][0] for error in refused.value.errors()} == {
         "django_secret_key",
         "scribear_recent_jobs_limit",
+        "scribear_max_unfinished_jobs",
         "scribear_session_cookie_secure",
         "scribear_log_level",
     }

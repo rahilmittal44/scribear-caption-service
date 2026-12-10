@@ -1,0 +1,14 @@
+{% load static %}<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    {% block head %}{% endblock %}
+    <title>{% block title %}ScribeAR Captions{% endblock %}</title>
+    <link rel="stylesheet" href="{% static 'api/pico.classless.min.css' %}">
+  </head>
+  <body>
+    <header><a href="{% url 'home' %}"><strong>ScribeAR Captions</strong></a></header>
+    <main>{% block main %}{% endblock %}</main>
+  </body>
+</html>

@@ -18,5 +18,5 @@ operational step, describe what reviewers need to check.
 - [ ] New numbers have named constants with units.
 - [ ] Every behavior change or bug fix has a test.
 - [ ] Model changes include a generated migration.
-- [ ] `pre-commit run --all-files` passes.
+- [ ] `pre-commit run --all-files` and `mypy` pass.
 - [ ] No secrets, provider details, or file paths in responses, logs, or fixtures.

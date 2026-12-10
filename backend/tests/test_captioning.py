@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import wave
@@ -8,7 +9,13 @@ from unittest.mock import Mock
 import httpx
 import pytest
 from captioning import LumenSettings, caption_file
-from captioning.lecture import _lumen, caption_span, spans, timestamped_text
+from captioning.lecture import (
+    Recording,
+    Split,
+    _lumen,
+    spans,
+    timestamped_text,
+)
 from captioning.webvtt import to_webvtt
 from openai import OpenAI
 
@@ -47,18 +54,78 @@ def test_rollover_and_invalid_timing():
         to_webvtt("first [T:968] last [T:11]", duration_cs=990)
 
 
-def test_resume_reuses_audio(tmp_path, monkeypatch, settings):
-    with wave.open(str(tmp_path / "audio.wav"), "wb") as out:
+@pytest.fixture
+def two_seconds_of_audio(tmp_path):
+    path = tmp_path / "audio.wav"
+    with wave.open(str(path), "wb") as out:
         out.setparams((1, 2, 16000, 0, "NONE", ""))
-        out.writeframes(bytes(32000))
+        out.writeframes(bytes(64000))
+    with wave.open(str(path), "rb") as audio:
+        yield audio
+
+
+def test_resume_reuses_audio(tmp_path, monkeypatch, settings, two_seconds_of_audio):
     lumen = Mock(return_value="hello [T:99]")
     monkeypatch.setattr("captioning.lecture.timestamped_text", lumen)
 
-    with wave.open(str(tmp_path / "audio.wav"), "rb") as audio:
-        first = caption_span(audio, 0, 100, tmp_path, settings)
+    first = Recording(two_seconds_of_audio, tmp_path, settings).caption((0, 100))
 
-        assert caption_span(audio, 0, 100, tmp_path, settings) == first
+    assert (
+        Recording(two_seconds_of_audio, tmp_path, settings).caption((0, 100)) == first
+    )
     lumen.assert_called_once()
+
+
+def test_splits_a_span_lumen_cannot_take_and_remembers_the_split(
+    tmp_path, monkeypatch, settings, two_seconds_of_audio
+):
+    # The whole span overflows; each half then succeeds.
+    lumen = Mock(side_effect=[OverflowError, "hello [T:50]", "world [T:50]"])
+    monkeypatch.setattr("captioning.lecture.timestamped_text", lumen)
+    monkeypatch.setattr("captioning.lecture.SPLIT_STOP_CS", 50)
+
+    cues = Recording(two_seconds_of_audio, tmp_path, settings).caption((0, 200))
+
+    assert cues == [
+        "00:00:00.000 --> 00:00:00.500\nhello\n",
+        "00:00:01.000 --> 00:00:01.500\nworld\n",
+    ]
+    # A retry finds all three cached results and asks Lumen nothing.
+    lumen.reset_mock()
+    assert Recording(two_seconds_of_audio, tmp_path, settings).caption((0, 200)) == cues
+    lumen.assert_not_called()
+
+
+def test_gives_up_on_a_short_span_lumen_cannot_take(
+    tmp_path, monkeypatch, settings, two_seconds_of_audio
+):
+    monkeypatch.setattr(
+        "captioning.lecture.timestamped_text", Mock(side_effect=OverflowError)
+    )
+
+    with pytest.raises(OverflowError):
+        Recording(two_seconds_of_audio, tmp_path, settings).caption((0, 200))
+
+
+def test_a_span_of_silence_has_no_cues(
+    tmp_path, monkeypatch, settings, two_seconds_of_audio
+):
+    monkeypatch.setattr(
+        "captioning.lecture.timestamped_text", Mock(return_value="_ [T:50] _ [T:99]")
+    )
+
+    assert Recording(two_seconds_of_audio, tmp_path, settings).caption((0, 100)) == []
+
+
+def test_rejects_a_cached_split_outside_its_span(
+    tmp_path, settings, two_seconds_of_audio
+):
+    silence = bytes(2 * 16000 * 2)  # Two seconds of 16-bit samples.
+    cached = tmp_path / f"0-200-{hashlib.sha256(silence).hexdigest()}.json"
+    cached.write_text(Split(at=500).model_dump_json())
+
+    with pytest.raises(ValueError, match="Invalid cached chunk boundary"):
+        Recording(two_seconds_of_audio, tmp_path, settings).caption((0, 200))
 
 
 # Lumen requests, answered by fixed responses instead of the real service.
@@ -85,8 +152,8 @@ def completion(content=TRANSCRIPT, finish_reason="stop"):
 @pytest.fixture
 def lumen(monkeypatch):
     """Answer Lumen requests with the given responses, in order, and record them."""
-    requests = []
-    replies = []
+    requests: list[httpx.Request] = []
+    replies: list[httpx.Response] = []
 
     def answer(request):
         requests.append(request)
@@ -177,7 +244,7 @@ def test_retries_a_busy_lumen(lumen, settings):
     ],
 )
 def test_classifies_lumen_failures(lumen, settings, response, error):
-    # OverflowError makes caption_span split the chunk; the others fail the job.
+    # OverflowError makes Recording.caption split the chunk; the others fail the job.
     replies, _ = lumen
     replies.append(response)
 

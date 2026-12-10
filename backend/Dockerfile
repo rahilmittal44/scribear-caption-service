@@ -6,6 +6,8 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ffmpeg \
     && rm -rf /var/lib/apt/lists/* \
     && install -d -o 65534 -g 65534 /data/jobs
+# yt-dlp caches YouTube's player code here, in a home the worker user can write.
+ENV HOME=/tmp
 COPY requirements.txt .
 RUN pip install --no-cache-dir --only-binary=:all: --no-deps -r requirements.txt && pip check
 COPY manage.py ./manage.py

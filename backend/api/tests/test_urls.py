@@ -1,24 +1,20 @@
 from django.urls import URLPattern, URLResolver, get_resolver
 
-# The session bootstrap runs before the browser has a CSRF cookie. Every other
-# view must keep Django's CSRF protection.
-CSRF_EXEMPT_ROUTES = {"start-session"}
 
-
-def _routes(patterns, prefix=""):
+def _patterns(patterns):
     for pattern in patterns:
-        route = prefix + str(pattern.pattern)
         if isinstance(pattern, URLResolver):
-            yield from _routes(pattern.url_patterns, route)
+            yield from _patterns(pattern.url_patterns)
         elif isinstance(pattern, URLPattern):
-            yield route, pattern
+            yield pattern
 
 
-def test_only_the_session_bootstrap_is_csrf_exempt():
-    exempt = {
-        pattern.name or route
-        for route, pattern in _routes(get_resolver().url_patterns)
+def test_no_route_skips_csrf_protection():
+    # The submission form is the only state-changing request, and it carries
+    # Django's CSRF token. A route marked csrf_exempt would let another site
+    # submit on a visitor's behalf.
+    assert not [
+        pattern.name
+        for pattern in _patterns(get_resolver().url_patterns)
         if getattr(pattern.callback, "csrf_exempt", False)
-    }
-
-    assert exempt == CSRF_EXEMPT_ROUTES
+    ]

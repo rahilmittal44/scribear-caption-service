@@ -5,15 +5,19 @@ missing or malformed value stops startup with every bad variable named.
 """
 
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import PositiveInt, SecretStr
+from pydantic import Field, PositiveInt, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 SECONDS_PER_DAY = 60 * 60 * 24
 DEFAULT_SESSION_COOKIE_MAX_AGE_SECONDS = 14 * SECONDS_PER_DAY
-DEFAULT_MAX_UNFINISHED_JOBS_PER_SESSION = 5
-DEFAULT_RECENT_JOBS_LIMIT = 50
+# One worker captions one video at a time, a few minutes each, so this caps
+# the wait for the last video in line at roughly an hour or two.
+DEFAULT_MAX_UNFINISHED_JOBS = 20
+# The session cookie carries the list, and a browser drops cookies over 4 KB.
+DEFAULT_RECENT_JOBS_LIMIT = 20
+MAX_RECENT_JOBS_LIMIT = 50
 
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 
@@ -39,17 +43,15 @@ class Environment(BaseSettings):
 
     # Caption and media files live under <data dir>/jobs/<job_id>/.
     scribear_data_dir: Path = Path("/data")
-    # Kept as text: a Redis URL can carry a password, and a validation error
-    # would print it. The Redis client checks the URL when it connects.
-    scribear_redis_url: str = "redis://redis:6379/0"
     scribear_session_cookie_name: str = "scribear_session"
     scribear_session_cookie_max_age: PositiveInt = (
         DEFAULT_SESSION_COOKIE_MAX_AGE_SECONDS
     )
     # Accepts true/false, 1/0, yes/no, and on/off.
     scribear_session_cookie_secure: bool = False
-    scribear_max_unfinished_jobs_per_session: PositiveInt = (
-        DEFAULT_MAX_UNFINISHED_JOBS_PER_SESSION
-    )
-    scribear_recent_jobs_limit: PositiveInt = DEFAULT_RECENT_JOBS_LIMIT
+    # Queued and processing jobs across all users; past it, new videos wait.
+    scribear_max_unfinished_jobs: PositiveInt = DEFAULT_MAX_UNFINISHED_JOBS
+    scribear_recent_jobs_limit: Annotated[
+        PositiveInt, Field(le=MAX_RECENT_JOBS_LIMIT)
+    ] = DEFAULT_RECENT_JOBS_LIMIT
     scribear_log_level: LogLevel = "INFO"

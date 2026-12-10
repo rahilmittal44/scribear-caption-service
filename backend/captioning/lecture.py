@@ -3,17 +3,21 @@
 import base64
 import hashlib
 import io
-import json
+import math
 import re
 import subprocess
 import tempfile
 import wave
+from collections.abc import Iterator
+from dataclasses import dataclass
 from functools import cache
 from http import HTTPStatus
 from pathlib import Path
+from typing import Annotated, Literal, assert_never
 
 from openai import APIStatusError, OpenAI
-from pydantic import ValidationError
+from openai.types.chat import ChatCompletion, ChatCompletionContentPartInputAudioParam
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
 from .config import GREEDY_TEMPERATURE, PROMPT, LumenSettings
 from .webvtt import CENTISECONDS_PER_SECOND, to_webvtt
@@ -26,6 +30,7 @@ FRAMES_PER_CS = SAMPLE_RATE_HZ // CENTISECONDS_PER_SECOND
 
 HTTP_ERROR_EXCERPT_CHARS = 500
 FFMPEG_ERROR_TAIL_CHARS = 1200
+FFMPEG = "ffmpeg"
 
 # All boundaries use integer centiseconds on the original audio timeline.
 MAX_CHUNK_CS = 12_000
@@ -37,8 +42,30 @@ SPLIT_STOP_CS = 15 * CENTISECONDS_PER_SECOND
 SILENCE_THRESHOLD_DB = -35
 MIN_SILENCE_SECONDS = 0.30
 
+type Span = tuple[int, int]
 
-def spans(total, silences):
+
+class Transcript(BaseModel):
+    """Lumen's timestamped text for one span."""
+
+    kind: Literal["transcript"] = "transcript"
+    text: str
+
+
+class Split(BaseModel):
+    """Lumen could not take the span whole, so it is captioned in two halves."""
+
+    kind: Literal["split"] = "split"
+    at: int
+
+
+# One file per finished span, so a retried job repeats no Lumen request.
+ChunkResult = TypeAdapter[Transcript | Split](
+    Annotated[Transcript | Split, Field(discriminator="kind")]
+)
+
+
+def spans(total: int, silences: list[Span]) -> Iterator[Span]:
     """Yield absolute ranges, retaining a little quiet audio around speech."""
     pauses = [(a + b) // 2 for a, b in silences]
     start = 0
@@ -71,21 +98,22 @@ def _lumen(settings: LumenSettings) -> OpenAI:
     )
 
 
-def _exceeds_capacity(error):
+def _exceeds_capacity(error: APIStatusError) -> bool:
     """Lumen answers 413 for a large upload, or 400 naming the context limit."""
     if error.status_code == HTTPStatus.REQUEST_ENTITY_TOO_LARGE:
         return True
     return error.status_code == HTTPStatus.BAD_REQUEST and bool(
         re.search(
             "context length|context window|maximum context|too many tokens",
-            str(error.message),
+            error.message,
             re.IGNORECASE,
         )
     )
 
 
-def timestamped_text(audio, settings: LumenSettings):
-    audio_part = {
+def _complete(audio: bytes, settings: LumenSettings) -> ChatCompletion:
+    """Send one chunk to Lumen; an OverflowError means the chunk is too big."""
+    audio_part: ChatCompletionContentPartInputAudioParam = {
         "type": "input_audio",
         "input_audio": {"data": base64.b64encode(audio).decode(), "format": "wav"},
     }
@@ -104,22 +132,29 @@ def timestamped_text(audio, settings: LumenSettings):
     except APIStatusError as error:
         if _exceeds_capacity(error):
             raise OverflowError("Chunk exceeds Lumen's request capacity") from error
-        excerpt = str(error.message)[:HTTP_ERROR_EXCERPT_CHARS]
+        excerpt = error.message[:HTTP_ERROR_EXCERPT_CHARS]
         raise RuntimeError(f"Lumen HTTP {error.status_code}: {excerpt}") from error
+    return completion
+
+
+def timestamped_text(audio: bytes, settings: LumenSettings) -> str:
+    completion = _complete(audio, settings)
     if not completion.choices:
         raise ValueError("Lumen returned no transcription choice")
     choice = completion.choices[0]
-    if choice.finish_reason == "length":
-        raise OverflowError("Timestamp transcript reached its output limit")
-    if choice.finish_reason != "stop":
-        raise RuntimeError(f"Incomplete response: {choice.finish_reason}")
-    text = choice.message.content
-    if not text or not text.strip():
-        raise ValueError("Lumen returned an empty transcription")
-    return text
+    text = choice.message.content or ""
+    match choice.finish_reason:
+        case "stop" if text.strip():
+            return text
+        case "stop":
+            raise ValueError("Lumen returned an empty transcription")
+        case "length":
+            raise OverflowError("Timestamp transcript reached its output limit")
+        case reason:
+            raise RuntimeError(f"Incomplete response: {reason}")
 
 
-def atomic_save(path, text):
+def atomic_save(path: Path, text: str) -> None:
     with tempfile.NamedTemporaryFile(
         dir=path.parent, delete=False, mode="w", encoding="utf-8"
     ) as f:
@@ -127,46 +162,62 @@ def atomic_save(path, text):
     Path(f.name).replace(path)
 
 
-def caption_span(wav, start, end, cache, settings):
-    wav.setpos(start * FRAMES_PER_CS)
-    pcm = wav.readframes((end - start) * FRAMES_PER_CS)
-    digest = hashlib.sha256(pcm).hexdigest()
-    saved = cache / f"{start}-{end}-{digest}.json"
-    cached = saved.exists()
-    if cached:
-        entry = json.loads(saved.read_text())
-    else:
-        buf = io.BytesIO()
-        with wave.open(buf, "wb") as out:
-            out.setnchannels(MONO_CHANNELS)
-            out.setsampwidth(PCM_SAMPLE_WIDTH_BYTES)
-            out.setframerate(SAMPLE_RATE_HZ)
-            out.writeframes(pcm)
-        try:
-            entry = {"text": timestamped_text(buf.getvalue(), settings)}
-        except OverflowError:
-            if end - start <= SPLIT_STOP_CS:
-                raise
-            entry = {"split": (start + end) // 2}
-    if "split" in entry:
-        mid = entry["split"]
-        if not start < mid < end:
-            raise ValueError("Invalid cached chunk boundary")
-        if not cached:
-            atomic_save(saved, json.dumps(entry))
-        return caption_span(wav, start, mid, cache, settings) + caption_span(
-            wav, mid, end, cache, settings
-        )
-    text = entry["text"]
+def _wav_bytes(pcm: bytes) -> bytes:
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as out:
+        out.setnchannels(MONO_CHANNELS)
+        out.setsampwidth(PCM_SAMPLE_WIDTH_BYTES)
+        out.setframerate(SAMPLE_RATE_HZ)
+        out.writeframes(pcm)
+    return buf.getvalue()
+
+
+def _ask_lumen(pcm: bytes, span: Span, settings: LumenSettings) -> Transcript | Split:
+    start, end = span
+    try:
+        return Transcript(text=timestamped_text(_wav_bytes(pcm), settings))
+    except OverflowError:
+        if end - start <= SPLIT_STOP_CS:
+            raise
+        return Split(at=(start + end) // 2)
+
+
+def _cues(text: str, span: Span) -> list[str]:
+    """Turn one span's timestamped text into WebVTT cues on the full timeline."""
+    start, end = span
     if re.fullmatch(r"(?:\s*_\s*\[T:\d{1,3}\]\s*)+", text):
-        cues = ""
-    else:
-        cues = to_webvtt(text, offset_cs=start, duration_cs=end - start).removeprefix(
-            "WEBVTT\n\n"
-        )
-    if not cached:
-        atomic_save(saved, json.dumps(entry))
-    return [cues] if cues else []
+        return []  # Only silence markers: no speech in this span.
+    vtt = to_webvtt(text, offset_cs=start, duration_cs=end - start)
+    return [vtt.removeprefix("WEBVTT\n\n")]
+
+
+@dataclass(frozen=True)
+class Recording:
+    """Decoded audio, with the folder that caches its finished chunks."""
+
+    wav: wave.Wave_read
+    cache_dir: Path
+    settings: LumenSettings
+
+    def caption(self, span: Span) -> list[str]:
+        start, end = span
+        self.wav.setpos(start * FRAMES_PER_CS)
+        pcm = self.wav.readframes((end - start) * FRAMES_PER_CS)
+        saved = self.cache_dir / f"{start}-{end}-{hashlib.sha256(pcm).hexdigest()}.json"
+        if saved.exists():
+            result = ChunkResult.validate_json(saved.read_bytes())
+        else:
+            result = _ask_lumen(pcm, span, self.settings)
+            atomic_save(saved, result.model_dump_json())
+        match result:
+            case Split(at=mid) if start < mid < end:
+                return self.caption((start, mid)) + self.caption((mid, end))
+            case Split():
+                raise ValueError("Invalid cached chunk boundary")
+            case Transcript(text=text):
+                return _cues(text, span)
+            case unreachable:
+                assert_never(unreachable)
 
 
 def _settings_from_environment() -> LumenSettings:
@@ -174,74 +225,74 @@ def _settings_from_environment() -> LumenSettings:
         return LumenSettings()
     except ValidationError as error:
         # Name the variables only. Their values could include the API key.
-        names = ", ".join(
-            f"LUMEN_{error['loc'][0]}".upper() for error in error.errors()
-        )
+        names = ", ".join(f"LUMEN_{e['loc'][0]}".upper() for e in error.errors())
         raise ValueError(f"Check the Lumen settings: {names}") from None
+
+
+def _decode(audio: Path, wav_path: Path) -> list[Span]:
+    """Decode audio to 16 kHz mono WAV and return its long silences."""
+    # A fixed argument list with no shell; the caller checks the exit code.
+    result = subprocess.run(  # noqa: S603
+        [
+            FFMPEG,
+            "-nostdin",
+            "-hide_banner",
+            "-nostats",
+            "-i",
+            str(audio),
+            "-vn",
+            "-ac",
+            str(MONO_CHANNELS),
+            "-ar",
+            str(SAMPLE_RATE_HZ),
+            "-af",
+            f"silencedetect=n={SILENCE_THRESHOLD_DB}dB:d={MIN_SILENCE_SECONDS}",
+            "-c:a",
+            "pcm_s16le",
+            str(wav_path),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode:
+        raise RuntimeError(result.stderr[-FFMPEG_ERROR_TAIL_CHARS:])
+    return [
+        (
+            max(0, round((float(end) - float(duration)) * CENTISECONDS_PER_SECOND)),
+            round(float(end) * CENTISECONDS_PER_SECOND),
+        )
+        for end, duration in re.findall(
+            r"silence_end: ([\d.]+) \| silence_duration: ([\d.]+)", result.stderr
+        )
+    ]
 
 
 def caption_file(
     audio: Path,
     output: Path,
-    *,
     settings: LumenSettings | None = None,
-    ffmpeg="ffmpeg",
 ) -> Path:
     """Transcribe a recording and atomically publish its WebVTT file.
 
-    The job worker supplies output as job_dir / f"{job_id}.vtt", using the
-    same job ID returned to the user when the video was submitted. Without
-    settings, the LUMEN_* environment variables configure the Lumen client.
+    Finished chunks are cached beside output, so a retry resumes where the
+    last attempt stopped. Without settings, the LUMEN_* environment variables
+    configure the Lumen client.
     """
     settings = settings or _settings_from_environment()
-    if not audio.is_file():
-        raise ValueError(f"Audio file does not exist: {audio}")
-    if output.suffix.lower() != ".vtt" or output.resolve() == audio.resolve():
-        raise ValueError("Choose a separate .vtt output file")
-    cache = output.parent / (output.stem + ".lumen-cache-v1")
-    cache.mkdir(parents=True, exist_ok=True)
+    cache_dir = output.parent / f"{output.stem}.lumen-cache-v2"
+    cache_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
-        decoded = Path(tmp) / "audio.wav"
-        # A fixed argument list with no shell; the caller checks the exit code.
-        result = subprocess.run(  # noqa: S603
-            [
-                ffmpeg,
-                "-nostdin",
-                "-hide_banner",
-                "-nostats",
-                "-i",
-                str(audio),
-                "-vn",
-                "-ac",
-                str(MONO_CHANNELS),
-                "-ar",
-                str(SAMPLE_RATE_HZ),
-                "-af",
-                f"silencedetect=n={SILENCE_THRESHOLD_DB}dB:d={MIN_SILENCE_SECONDS}",
-                "-c:a",
-                "pcm_s16le",
-                str(decoded),
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if result.returncode:
-            raise RuntimeError(result.stderr[-FFMPEG_ERROR_TAIL_CHARS:])
-        silences = [
-            (
-                max(0, round((float(end) - float(duration)) * CENTISECONDS_PER_SECOND)),
-                round(float(end) * CENTISECONDS_PER_SECOND),
-            )
-            for end, duration in re.findall(
-                r"silence_end: ([\d.]+) \| silence_duration: ([\d.]+)", result.stderr
-            )
-        ]
-        with wave.open(str(decoded), "rb") as wav:
-            total_cs = (wav.getnframes() + FRAMES_PER_CS - 1) // FRAMES_PER_CS
-            cues = []
-            for start, end in spans(total_cs, silences):
-                cues.extend(caption_span(wav, start, end, cache, settings))
+        wav_path = Path(tmp) / "audio.wav"
+        silences = _decode(audio, wav_path)
+        with wave.open(str(wav_path), "rb") as wav:
+            recording = Recording(wav, cache_dir, settings)
+            total_cs = math.ceil(wav.getnframes() / FRAMES_PER_CS)
+            cues = [
+                cue
+                for span in spans(total_cs, silences)
+                for cue in recording.caption(span)
+            ]
     if not cues:
         raise ValueError("No speech cues returned")
     atomic_save(output, "WEBVTT\n\n" + "\n".join(cues))

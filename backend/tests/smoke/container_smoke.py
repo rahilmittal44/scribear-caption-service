@@ -1,6 +1,9 @@
-"""Exercise the installed backend package, FFmpeg, and job volume with no API call."""
+"""Exercise the installed backend package, FFmpeg, Deno and job volume offline."""
 
+import shutil
+import subprocess
 import wave
+from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -31,5 +34,16 @@ def check_container(jobs_root):
         print("Captioning smoke test passed")
 
 
+def check_youtube_runtime():
+    # yt-dlp needs a JavaScript runtime and its solver scripts for YouTube.
+    deno = shutil.which("deno")
+    assert deno, "deno is not on PATH"
+    subprocess.run([deno, "--version"], check=True, capture_output=True)  # noqa: S603  # A fixed command.
+    assert find_spec("yt_dlp_ejs"), "yt-dlp-ejs is not installed"
+
+    print("YouTube runtime smoke test passed")
+
+
 if __name__ == "__main__":
     check_container(Path("/data/jobs"))
+    check_youtube_runtime()

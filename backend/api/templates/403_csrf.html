@@ -1,0 +1,7 @@
+{% extends "api/base.html" %}
+{% block title %}Form expired · ScribeAR Captions{% endblock %}
+{% block main %}
+  <h1>This form has expired</h1>
+  <p>Your browser didn’t send the security check this form needs, often because the page was open a long time or cookies are blocked.</p>
+  <p><a href="{% url 'home' %}">Reload the page</a> and submit the link again.</p>
+{% endblock %}
