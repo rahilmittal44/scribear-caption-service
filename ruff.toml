@@ -21,11 +21,11 @@ select = [
     "DJ",
     # pytest conventions: fixtures, parametrize and raises.
     "PT",
+    # Every function states its argument and return types (mypy checks them),
+    # and no argument goes unused.
+    "ANN", "ARG",
 ]
 ignore = [
-    # NULL means "not set yet" on the job's optional text columns, and the
-    # idempotency key's unique constraint depends on it.
-    "DJ001",
     # Django declares Meta options, form fields, and migrations as plain
     # class attributes.
     "RUF012",
@@ -34,17 +34,27 @@ ignore = [
 [lint.per-file-ignores]
 # Tests assert exact expected values, so literal numbers in comparisons are
 # the point. Smoke scripts also print progress and run as standalone files.
-"backend/tests/**" = ["S101", "PLR2004", "T201", "INP001", "PLR0915"]
-"backend/api/tests/**" = ["S101", "PLR2004"]
+# Fixtures arrive as arguments, used or not, and pytest needs no annotations.
+"backend/tests/**" = ["S101", "PLR2004", "T201", "INP001", "PLR0915", "ANN", "ARG001", "PLR0913"]
+"backend/api/tests/**" = ["S101", "PLR2004", "ANN", "ARG001", "PLR0913"]
+# Django calls migration functions with (apps, schema_editor), typed or not.
+"backend/api/migrations/**" = ["ANN", "ARG001"]
 # CI helper scripts are standalone command-line tools.
 ".github/scripts/**" = ["T201", "INP001"]
 
+# Tighter than Ruff's defaults: a function that needs more is split instead.
 [lint.mccabe]
-max-complexity = 10
+max-complexity = 6
+
+[lint.pylint]
+max-args = 3
+max-returns = 3
+max-branches = 6
+max-statements = 25
 
 [lint.flake8-self]
 # Model._meta is Django's documented model API.
 extend-ignore-names = ["_meta"]
 
 [lint.flake8-tidy-imports.banned-api]
-"django.views.decorators.csrf.csrf_exempt".msg = "Every view needs CSRF protection. Only the session bootstrap endpoint is exempt."
+"django.views.decorators.csrf.csrf_exempt".msg = "Every view needs CSRF protection."

@@ -6,8 +6,18 @@ env = Environment()
 SECRET_KEY = env.django_secret_key.get_secret_value()
 ALLOWED_HOSTS = env.django_allowed_hosts.split(",")
 INSTALLED_APPS = [
+    # Before api, so the Procrastinate app is ready when api's tasks load.
+    "procrastinate.contrib.django",
     "api",
 ]
+TEMPLATES = [
+    {
+        "BACKEND": "django.template.backends.django.DjangoTemplates",
+        "APP_DIRS": True,
+    }
+]
+# Nginx serves backend/api/static/ here (see deploy/nginx.conf).
+STATIC_URL = "/static/"
 ROOT_URLCONF = "scribear.urls"
 WSGI_APPLICATION = "scribear.wsgi.application"
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
@@ -18,10 +28,14 @@ MIDDLEWARE = [
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
 ]
+# SecurityMiddleware sends these on every page. A job page's address is its
+# only key, so other sites never see it as a referrer. Not "no-referrer": with
+# it, browsers send "Origin: null" on form posts and the CSRF check fails.
+SECURE_REFERRER_POLICY = "same-origin"
+SECURE_CONTENT_TYPE_NOSNIFF = True
 CONNECT_TIMEOUT_SECONDS = 3
 KIBIBYTE = 1024
 DATA_UPLOAD_MAX_MEMORY_SIZE = 16 * KIBIBYTE
-CSRF_FAILURE_VIEW = "api.views.csrf_failure"
 
 DATABASES = {
     "default": {
@@ -34,19 +48,17 @@ DATABASES = {
     }
 }
 
-# Caption and media files live under /data/jobs/<job_id>/; DB paths are relative to /data.
+# Each job's files live in <data dir>/jobs/<job_id>/.
 SCRIBEAR_DATA_DIR = env.scribear_data_dir
 SESSION_ENGINE = "django.contrib.sessions.backends.signed_cookies"
 SESSION_COOKIE_NAME = env.scribear_session_cookie_name
 SESSION_COOKIE_AGE = env.scribear_session_cookie_max_age
 # Renew the cookie on every response so its lifetime counts from the last visit.
-# The cookie is the only way back to recent jobs once a tracking link is lost.
+# The cookie lists the browser's recent jobs, its only way back to a lost link.
 SESSION_SAVE_EVERY_REQUEST = True
 SESSION_COOKIE_SECURE = env.scribear_session_cookie_secure
-SCRIBEAR_MAX_UNFINISHED_JOBS_PER_SESSION = env.scribear_max_unfinished_jobs_per_session
+SCRIBEAR_MAX_UNFINISHED_JOBS = env.scribear_max_unfinished_jobs
 SCRIBEAR_RECENT_JOBS_LIMIT = env.scribear_recent_jobs_limit
-
-SCRIBEAR_REDIS_URL = env.scribear_redis_url
 
 # Send logs to stderr so `docker compose logs` shows them. Users only see the
 # short error stored on the job; operators see the full failure here.
@@ -59,12 +71,13 @@ LOGGING = {
     "handlers": {
         "console": {"class": "logging.StreamHandler", "formatter": "plain"},
     },
-    # RQ and Django keep their own handlers; configure only this project's code.
+    # Procrastinate logs each failed job with its traceback.
     "loggers": {
-        "api": {
+        name: {
             "handlers": ["console"],
             "level": env.scribear_log_level,
             "propagate": False,
-        },
+        }
+        for name in ("api", "procrastinate")
     },
 }

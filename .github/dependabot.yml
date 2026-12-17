@@ -1,6 +1,6 @@
 # Dependabot opens one grouped pull request per ecosystem each month.
 # CI must pass before merging; Docker and Action updates keep their SHA pins.
-# Major upgrades (and new Python, Postgres or Redis versions) are deliberate
+# Major upgrades (and new Python, Postgres or Nginx versions) are deliberate
 # changes we make ourselves, so Dependabot skips them, except for Python
 # packages: see the pip entry.
 version: 2
@@ -33,21 +33,10 @@ updates:
       - dependency-name: "django"
         update-types: ["version-update:semver-major"]
 
-  - package-ecosystem: npm
-    directory: /web
-    schedule:
-      interval: monthly
-    groups:
-      frontend:
-        patterns: ["*"]
-    ignore:
-      - dependency-name: "*"
-        update-types: ["version-update:semver-major"]
-
   # Images only receive new digests for the tag we chose, such as
   # python:3.12-slim or postgres:17, which brings in base-image security fixes.
   - package-ecosystem: docker
-    directories: [/backend, /web]
+    directory: /backend
     schedule:
       interval: monthly
     groups:

@@ -1,0 +1,22 @@
+{% extends "api/base.html" %}
+{% block head %}{% if not job.is_finished %}<meta http-equiv="refresh" content="5">{% endif %}{% endblock %}
+{% block title %}{{ job.get_status_display }} · ScribeAR Captions{% endblock %}
+{% block main %}
+  {% if job.status == "queued" %}
+    <h1>Waiting in line</h1>
+    <p>Your video is in the queue. Captioning will start automatically when it reaches the front.</p>
+  {% elif job.status == "processing" %}
+    <h1>Creating your captions</h1>
+    <p>Captioning a lecture-length video usually takes a few minutes. This page updates on its own when the file is ready.</p>
+  {% elif job.status == "completed" %}
+    <h1>Your captions are ready</h1>
+    <p>Download the caption file and add it to your video.</p>
+    <p><a href="{% url 'captions' job.pk %}" download role="button">Download captions (.vtt)</a></p>
+  {% else %}
+    <h1>We couldn’t caption this video</h1>
+    <p>{{ job.error }}</p>
+    <p><a href="{% url 'home' %}">Submit it again</a></p>
+  {% endif %}
+  <p><small>Video: <a href="{{ job.media_url }}" rel="noreferrer">{{ job.media_url }}</a></small></p>
+  <p><small>Bookmark or share this page to come back to it.</small></p>
+{% endblock %}

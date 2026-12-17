@@ -1,0 +1,22 @@
+{% extends "api/base.html" %}
+{% block main %}
+  <h1>Caption a YouTube video</h1>
+  <form method="post">
+    {% csrf_token %}
+    {{ form }}
+    <button type="submit">Generate captions</button>
+  </form>
+
+  <h2>Your recent jobs</h2>
+  {% for job in recent_jobs %}
+    {% if forloop.first %}<table><thead><tr><th>Video</th><th>Status</th><th>Submitted</th></tr></thead><tbody>{% endif %}
+    <tr>
+      <td><a href="{{ job.get_absolute_url }}">{{ job.media_url }}</a></td>
+      <td>{{ job.get_status_display }}</td>
+      <td>{{ job.created_at|timesince }} ago</td>
+    </tr>
+    {% if forloop.last %}</tbody></table>{% endif %}
+  {% empty %}
+    <p>No jobs yet. Videos you submit from this browser appear here.</p>
+  {% endfor %}
+{% endblock %}

@@ -1,5 +1,7 @@
-# Test tools. CI installs these next to the pinned runtime packages.
+# Test and type-check tools. CI installs these next to the pinned runtime packages.
 -c requirements.txt
 coverage
 pytest
 pytest-django
+mypy
+django-stubs

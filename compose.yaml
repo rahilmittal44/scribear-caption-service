@@ -1,7 +1,7 @@
 x-django: &django
   build: ./backend
-  # Restart after a crash or a host reboot. A restarted caption worker also
-  # runs RQ maintenance, which recovers jobs a dead worker left behind.
+  # Restart after a crash or a host reboot. The worker requeues jobs that a
+  # dead worker left behind (api/tasks.py, retry_stalled_jobs).
   restart: unless-stopped
   volumes:
     - job-media:/data
@@ -15,7 +15,7 @@ x-django: &django
     LUMEN_MAX_RETRIES: ${LUMEN_MAX_RETRIES:-}
     LUMEN_MAX_OUTPUT_TOKENS: ${LUMEN_MAX_OUTPUT_TOKENS:-}
     # Refuse to start without explicit secrets so a deployment never signs
-    # sessions or tracking links with the public development values.
+    # session cookies with the public development value.
     DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?Set DJANGO_SECRET_KEY in .env}
     DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1,backend
     POSTGRES_HOST: db
@@ -25,10 +25,13 @@ x-django: &django
 
 services:
   web:
-    build: ./web
+    image: nginx:stable-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3
     restart: unless-stopped
+    volumes:
+      - ./deploy/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./backend/api/static:/srv/static:ro
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health/"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -44,31 +47,19 @@ services:
       db:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/api/health/', timeout=3).close()"]
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health/', timeout=3).close()"]
       interval: 5s
       timeout: 5s
       retries: 10
 
   caption-worker:
     <<: *django
-    command: ["python", "manage.py", "run_caption_worker"]
+    # One video at a time per worker; add workers to caption more at once.
+    # Finished Procrastinate jobs are deleted; failed ones stay for inspection.
+    command: ["python", "manage.py", "procrastinate", "worker", "--delete-jobs", "successful"]
     depends_on:
       backend:
         condition: service_healthy
-      redis:
-        condition: service_healthy
-
-  redis:
-    image: redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
-    restart: unless-stopped
-    command: ["redis-server", "--appendonly", "yes"]
-    volumes:
-      - redis-data:/data
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
 
   db:
     image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
@@ -88,4 +79,3 @@ services:
 volumes:
   job-media:
   postgres-data:
-  redis-data:
