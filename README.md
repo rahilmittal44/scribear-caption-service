@@ -31,6 +31,25 @@ allowed hosts and HTTPS. Changing `DJANGO_SECRET_KEY` signs users out and
 invalidates existing tracking links. Changing `POSTGRES_PASSWORD` after the
 database volume exists requires updating the password inside PostgreSQL too.
 
+Django reads its environment through `Environment` in
+`backend/scribear/environment.py`. A missing or malformed variable stops
+startup with every bad variable named; secrets stay masked. An empty variable
+keeps the default:
+
+| Variable | Default |
+| --- | --- |
+| `DJANGO_SECRET_KEY`, `POSTGRES_PASSWORD` | none, required |
+| `DJANGO_ALLOWED_HOSTS` | none, required; comma-separated |
+| `POSTGRES_HOST`, `POSTGRES_DB`, `POSTGRES_USER` | none, required; Compose sets them |
+| `SCRIBEAR_DATA_DIR` | `/data` |
+| `SCRIBEAR_REDIS_URL` | `redis://redis:6379/0` |
+| `SCRIBEAR_SESSION_COOKIE_NAME` | `scribear_session` |
+| `SCRIBEAR_SESSION_COOKIE_MAX_AGE` | `1209600` (14 days), positive seconds |
+| `SCRIBEAR_SESSION_COOKIE_SECURE` | `false`; also accepts `1/0`, `yes/no`, `on/off` |
+| `SCRIBEAR_MAX_UNFINISHED_JOBS_PER_SESSION` | `5`, positive |
+| `SCRIBEAR_RECENT_JOBS_LIMIT` | `50`, positive |
+| `SCRIBEAR_LOG_LEVEL` | `INFO`; one of `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` |
+
 ## Submitting jobs
 
 Send a JSON `POST /api/session/` with an empty object before submitting the

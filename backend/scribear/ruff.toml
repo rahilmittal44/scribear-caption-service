@@ -1,0 +1,9 @@
+extend = "../../ruff.toml"
+
+[lint.flake8-tidy-imports.banned-api]
+"os.environ".msg = "Read settings through Environment in environment.py, which validates them and masks secrets."
+"os.getenv".msg = "Read settings through Environment in environment.py, which validates them and masks secrets."
+
+[lint.per-file-ignores]
+# Django's WSGI entry point names the settings module before any setting loads.
+"wsgi.py" = ["TID251"]

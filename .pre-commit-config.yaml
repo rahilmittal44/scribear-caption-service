@@ -26,14 +26,14 @@ repos:
 
   - repo: local
     hooks:
-      # LumenSettings masks the API key everywhere except where it is handed to
-      # the Lumen client. Unwrapping it anywhere else risks logging it.
+      # SecretStr masks secrets everywhere except where they are handed to the
+      # Lumen client or to Django. Unwrapping one anywhere else risks logging it.
       - id: secret-value-unwrapped
-        name: API key unwrapped outside the Lumen client
+        name: Secret unwrapped outside the Lumen client or Django settings
         language: pygrep
         entry: '\.get_secret_value\('
         files: ^backend/
-        exclude: ^backend/captioning/lecture\.py$
+        exclude: ^backend/(captioning/lecture|scribear/settings)\.py$
 
   - repo: https://github.com/gitleaks/gitleaks
     rev: 83d9cd684c87d95d656c1458ef04895a7f1cbd8e # v8.30.1
