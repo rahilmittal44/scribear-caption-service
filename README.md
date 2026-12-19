@@ -68,13 +68,13 @@ flowchart TB
     site["<b>Website</b><br/>Nginx + Django"]
 
     subgraph pg["<b>PostgreSQL</b>"]
-        jobs[("<b>Jobs</b><br/>every video<br/>and its status")]
-        queue[("<b>Task queue</b><br/>work waiting<br/>for a worker")]
+        jobs[("<b>Jobs</b>")]
+        queue[("<b>Task queue</b>")]
     end
 
     worker["<b>Worker</b><br/>Procrastinate"]
     youtube["YouTube"]
-    lumen["Lumen<br/>speech-to-text"]
+    speech["Speech to text"]
 
     user <-->|"link in, captions out"| site
     site <-->|"save job, read status"| jobs
@@ -82,10 +82,10 @@ flowchart TB
     jobs <-->|"update status"| worker
     queue -->|"take next task"| worker
     worker <-->|"link in, audio out"| youtube
-    worker <-->|"audio in, captions out"| lumen
+    worker <-->|"audio in, captions out"| speech
 
     classDef outside stroke-dasharray: 5 5
-    class user,youtube,lumen outside
+    class user,youtube,speech outside
     classDef truth fill:#336791,stroke:#1f425f,color:#ffffff
     class jobs,queue truth
 ```
