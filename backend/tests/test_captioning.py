@@ -6,7 +6,7 @@ from functools import partial
 from http import HTTPStatus
 from unittest.mock import Mock
 
-import httpx
+import httpx2
 import pytest
 from captioning import LumenSettings, caption_file
 from captioning.lecture import (
@@ -152,18 +152,18 @@ def completion(content=TRANSCRIPT, finish_reason="stop"):
 @pytest.fixture
 def lumen(monkeypatch):
     """Answer Lumen requests with the given responses, in order, and record them."""
-    requests: list[httpx.Request] = []
-    replies: list[httpx.Response] = []
+    requests: list[httpx2.Request] = []
+    replies: list[httpx2.Response] = []
 
     def answer(request):
         requests.append(request)
         return replies.pop(0)
 
     # Build the client from the real settings, sending its requests to answer().
-    transport = httpx.MockTransport(answer)
+    transport = httpx2.MockTransport(answer)
     monkeypatch.setattr(
         "captioning.lecture.OpenAI",
-        partial(OpenAI, http_client=httpx.Client(transport=transport)),
+        partial(OpenAI, http_client=httpx2.Client(transport=transport)),
     )
     _lumen.cache_clear()
     yield replies, requests
@@ -174,8 +174,8 @@ def reply(status, body=None, **kwargs):
     # A 1 ms Retry-After keeps the client's backoff out of the test's run time.
     headers = {"retry-after-ms": "1"}
     if body is None:
-        return httpx.Response(status, headers=headers, **kwargs)
-    return httpx.Response(status, headers=headers, json=body, **kwargs)
+        return httpx2.Response(status, headers=headers, **kwargs)
+    return httpx2.Response(status, headers=headers, json=body, **kwargs)
 
 
 def test_sends_audio_to_lumen_and_returns_transcript(lumen, settings):
