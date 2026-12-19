@@ -1,6 +1,6 @@
 Django~=5.2.0
 gunicorn~=27.0
-psycopg[binary]~=3.3.9
+psycopg[binary]~=3.3.10
 procrastinate[django]~=3.12
 openai~=2.0
 pydantic-settings~=2.0
