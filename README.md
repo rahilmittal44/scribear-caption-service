@@ -1,86 +1,282 @@
 # ScribeAR Caption Service
 
-ScribeAR turns a public YouTube video link into downloadable WebVTT captions.
+[![CI](https://github.com/rahilmittal44/scribear-caption-service/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/rahilmittal44/scribear-caption-service/actions/workflows/ci.yml)
 
-## How it works
+Paste a public YouTube link and get back a timed caption file (WebVTT). No
+account needed. Speech is transcribed by the Granite Speech model on
+[Lumen](https://lumen.ncsa.illinois.edu), hosted at NCSA.
 
-1. **Submit.** The home page's form posts the link to Django. `api/validators.py`
-   asks yt-dlp whether it names a YouTube video and stores the canonical
-   `https://www.youtube.com/watch?v=<id>` link.
-2. **Queue.** `api/tasks.py` `submit()` reuses the video's job if one is
-   queued, processing, or completed. Otherwise it creates a job and defers a
-   Procrastinate task in the same database transaction. The browser goes to
-   the job's page, `/jobs/<job_id>:<signature>/`, which refreshes every 5
-   seconds until the job finishes. That signed page is the shareable link:
-   the job ID alone, as it appears in logs and the queue, opens nothing.
-3. **Download.** A worker (`manage.py procrastinate worker`) downloads the
-   audio with yt-dlp into `/data/jobs/<job_id>/media.<ext>`
-   (`captioning/youtube.py`). Live streams and videos over 4 hours are
-   refused with a message.
-4. **Caption.** `captioning.caption_file()` decodes the audio with FFmpeg,
-   splits it at pauses into chunks of about 2 minutes, sends each to Lumen's
-   Granite Speech model, and writes `/data/jobs/<job_id>/<job_id>.vtt`.
-5. **Finish.** The job is marked completed, and its page offers the file at
-   `/jobs/<job_id>:<signature>/captions.vtt`. A failed job shows one sentence explaining
-   why, and the video can be submitted again.
+> **Status:** proof of concept, built by a student team for CS 497 at the
+> University of Illinois. It works end to end on a laptop and is not deployed.
 
-The home page also lists the jobs this browser submitted, kept in its signed
-session cookie for 14 days after the last visit.
+| Submit a link | Download the captions |
+| --- | --- |
+| ![Home page with a box for a YouTube link](docs/images/home.png) | ![Job page with a button to download the captions](docs/images/ready.png) |
 
-### Retries and crashes
+[Setup](#setup) ·
+[Architecture](#architecture) ·
+[How captioning works](#how-captioning-works) ·
+[GitHub Actions](#github-actions) ·
+[Caveats](#caveats) ·
+[Contributing](#contributing) ·
+[Reference](#reference)
 
-- A failed download or Lumen request is retried twice, a minute apart. The
-  downloaded file and every finished Lumen chunk stay on disk, so a retry
-  repeats no finished work. After the last attempt the job fails.
-- If a worker dies mid-job (a killed container, a reboot), Procrastinate
-  notices its missing heartbeat. Every 5 minutes `retry_stalled_jobs` requeues
-  its job, and that also counts as an attempt.
-- Compose restarts a worker that exits. Each worker captions one video at a
-  time; run more with `docker compose up -d --scale caption-worker=2`.
-- When more than 20 jobs are unfinished (`SCRIBEAR_MAX_UNFINISHED_JOBS`), new
-  videos are turned away with a message. Videos already in the queue are not.
+## Setup
 
-## Local development
+You need Git, [Docker](https://docs.docker.com/get-docker/) with Compose v2, and
+a Lumen API key. Without a key everything runs except captioning itself.
 
-From a fresh checkout, install Docker with Compose v2 and run the following
-from the repository root:
+1. Get the code and create your settings file:
 
-```sh
-cp -n .env.example .env
-docker compose up --build --detach --wait
-curl --fail http://127.0.0.1:8080/health/
+   ```sh
+   git clone https://github.com/rahilmittal44/scribear-caption-service.git
+   cd scribear-caption-service
+   cp -n .env.example .env
+   ```
+
+2. Put your key in `.env` as `LUMEN_API_KEY`.
+3. Start it:
+
+   ```sh
+   docker compose up --build --detach --wait
+   ```
+
+4. Open <http://127.0.0.1:8080> and paste a short YouTube link.
+
+Stop it with `docker compose down`. Jobs and captions are kept; add `--volumes`
+to delete them too.
+
+| Problem | Fix |
+| --- | --- |
+| Port 8080 is in use | Set `SCRIBEAR_PORT` in `.env` |
+| "Set DJANGO_SECRET_KEY in .env" | Create `.env` (step 1) |
+| "Could not download this video" | Open the video in your browser. If that fails too, it is private or your network blocks YouTube |
+| Anything else | Read the worker's log: `docker compose logs caption-worker` |
+
+## Architecture
+
+Captioning a lecture takes minutes, too long for a web request. So the website
+only records the job, and a separate worker does the slow part.
+
+```mermaid
+flowchart LR
+    user(["Browser"])
+
+    subgraph compose["Docker Compose"]
+        web["<b>web</b><br/>Nginx"]
+        backend["<b>backend</b><br/>Django"]
+        db[("<b>db</b><br/>PostgreSQL:<br/>jobs + task queue")]
+        worker["<b>caption-worker</b><br/>Procrastinate"]
+        files[("Job files:<br/>audio + captions")]
+    end
+
+    youtube["YouTube"]
+    lumen["Lumen<br/>speech-to-text"]
+
+    user <--> web <--> backend
+    backend -->|"save job + task"| db
+    db <-->|"next task, status"| worker
+    worker -->|"write"| files
+    files -->|"download"| backend
+    youtube -->|"audio"| worker
+    worker <-->|"audio / timed words"| lumen
 ```
 
-Open http://127.0.0.1:8080. Set `SCRIBEAR_PORT` to use another port. To caption
-for real, set `LUMEN_API_KEY` in `.env` before starting the stack. Everything
-else, including the tests, runs without it.
+**From link to captions**
 
-The stack has four services:
+```mermaid
+sequenceDiagram
+    actor U as Browser
+    participant D as Django
+    participant P as PostgreSQL
+    participant W as Worker
+    participant Y as YouTube
+    participant L as Lumen
 
-| Service | Role |
+    U->>D: Submit a link
+    D->>P: Save the job and queue its task
+    D-->>U: Open the job's page
+    P->>W: Next task
+    W->>Y: Download the audio
+    loop Each chunk, up to 2 minutes
+        W->>L: Audio
+        L-->>W: Words with end times
+    end
+    W->>P: Captions written, job completed
+    loop Every 5 seconds until finished
+        U->>D: Page refreshes itself
+    end
+    U->>D: Download the captions
+```
+
+**Job states**
+
+```mermaid
+stateDiagram-v2
+    direction LR
+    [*] --> queued
+    queued --> processing
+    processing --> processing: retry
+    processing --> completed
+    processing --> failed
+    completed --> [*]
+    failed --> [*]
+```
+
+- **Retries:** a failed download or Lumen request is retried twice, a minute
+  apart. Finished work stays on disk, so a retry continues where it stopped.
+- **Crashes:** if a worker dies mid-job, its job is put back in the queue. A
+  check for this runs every 5 minutes.
+- **Repeats:** each video has one job. Submitting it again opens the same
+  captions; after a failure it can be submitted again.
+
+**Why it is built this way**
+
+| Choice | Reason |
 | --- | --- |
-| `web` | Nginx: serves `backend/api/static/`, adds the Content Security Policy, proxies the rest to `backend` |
-| `backend` | Django under gunicorn; applies migrations on start |
-| `caption-worker` | `manage.py procrastinate worker`: downloads and captions |
-| `db` | PostgreSQL 17: jobs and the Procrastinate queue |
+| Task queue in PostgreSQL, not Redis | One less service, and a job and its task are saved together or not at all |
+| Django templates, not a JavaScript app | The site is two pages; it needs no build step and can block all scripts |
+| Signed job links, not accounts | Anyone with the link can open a job, but a job ID alone opens nothing |
 
-Stop the stack with `docker compose down`. The named volumes keep the database
-and job files.
+**Where the code lives**
 
-Compose refuses to start until `DJANGO_SECRET_KEY` and `POSTGRES_PASSWORD` are
-set. The values in `.env.example` are public and only for local development
-and CI. Before deploying, set unique secrets in that machine's `.env`, for
-example with `python3 -c "import secrets; print(secrets.token_urlsafe(50))"`.
-Changing `DJANGO_SECRET_KEY` resets every browser's recent-jobs list and
-breaks every job link already shared.
-Changing `POSTGRES_PASSWORD` after the database volume exists requires
-updating the password inside PostgreSQL too.
+| Path | Contents |
+| --- | --- |
+| [`backend/api/`](backend/api) | The website: jobs, form, pages and background tasks |
+| [`backend/captioning/`](backend/captioning) | Download and captioning, independent of Django (CI enforces this) |
+| [`backend/scribear/`](backend/scribear) | Django settings |
+| [`deploy/nginx.conf`](deploy/nginx.conf) | Proxy, static files and security policy |
+| [`compose.yaml`](compose.yaml) | The four services |
 
-Before an HTTPS deployment, the proxy needs to send `X-Forwarded-Proto`, and
-Django needs `SECURE_PROXY_SSL_HEADER` and `CSRF_TRUSTED_ORIGINS`. Without
-them Django refuses every submission as a CSRF failure.
+## How captioning works
 
-### Settings
+```mermaid
+flowchart LR
+    audio["Audio"] --> split["FFmpeg finds pauses,<br/>audio is split there"]
+    split --> cached{"Chunk<br/>saved?"}
+    cached -->|"no"| ask["Send to<br/>Lumen"]
+    ask -->|"too big: halve it"| cached
+    ask -->|"save"| words["Timed<br/>words"]
+    cached -->|"yes"| words
+    words --> vtt["Rebuild the timeline,<br/>write WebVTT"]
+```
+
+Two limits of the model shaped this:
+
+- **A full lecture is too large for one request,** so audio is split into chunks
+  of up to 2 minutes, at a pause when there is one.
+- **Word times restart every 10 seconds,** so [`webvtt.py`](backend/captioning/webvtt.py)
+  adds 10 seconds each time they go down:
+
+  | Word | so | today | we | begin |
+  | --- | --- | --- | --- | --- |
+  | Lumen returns | `[T:940]` | `[T:985]` | `[T:20]` | `[T:71]` |
+  | Real end time | 9.40 s | 9.85 s | 10.20 s | 10.71 s |
+
+## GitHub Actions
+
+[`ci.yml`](.github/workflows/ci.yml) runs on every pull request and every push to
+`main`.
+
+```mermaid
+flowchart LR
+    commit["Your commit"] --> pr["Pull request"]
+    bot["Dependabot,<br/>monthly"] --> pr
+
+    subgraph ci["CI, in parallel"]
+        lint["<b>Lint</b>"]
+        django["<b>Django + PostgreSQL</b>"]
+        caption["<b>Captioning, types<br/>and worker</b>"]
+    end
+
+    pr --> lint & django & caption
+    lint & django & caption --> smoke{"<b>smoke</b><br/>all passed?"}
+    smoke -->|"squash merge"| main(["main"])
+```
+
+| Check | What it verifies |
+| --- | --- |
+| Lint | Code style, leaked secrets (whole Git history), pinned versions, workflow and Compose files |
+| Django + PostgreSQL | Page and job tests, migrations, and the site through Nginx |
+| Captioning, types and worker | Strict mypy, captioning tests, and a real worker that is killed mid-job and must recover |
+| smoke | All three passed. `main` cannot be merged into without it |
+
+- **No test calls YouTube or Lumen.** Their answers are faked, so CI needs no key
+  and uses no quota. The Docker image, database and worker are real.
+- **Coverage has a floor:** 95% of branches for Django and 80% for captioning.
+- **Versions are pinned:** packages exactly, Docker images and Actions by hash.
+
+## Caveats
+
+- **Not ready for the public internet.** It only accepts `localhost`, and HTTPS
+  needs [extra settings](#reference).
+- **Captions contain mistakes.** In our test video, "trunks" came out as
+  "prongs". Text is mostly lowercase with no punctuation. Review captions before
+  relying on them.
+- **Public, finished videos only,** up to 4 hours. No live streams, playlists or
+  private videos.
+- **YouTube can break it.** Downloads depend on yt-dlp keeping up with YouTube's
+  changes, and some networks block YouTube. Only caption videos you have the
+  right to download.
+- **One video at a time.** Add workers with
+  `docker compose up -d --scale caption-worker=2`. Past 20 unfinished jobs, new
+  videos are turned away.
+- **Files are never deleted.** Audio and captions stay on disk until you remove
+  them.
+- **No video titles.** Pages show the link instead.
+
+## Contributing
+
+[`AGENTS.md`](AGENTS.md) has the full rules, for people and coding agents alike.
+The main ones:
+
+1. Branch from `main` and open a pull request. Direct pushes are blocked, and
+   merging needs a green `smoke` check.
+2. Run `pre-commit install` once. It checks style and secrets on every commit.
+3. Test every behavior change. A bug fix needs a test that fails without it.
+4. Type everything, keep functions small, and name every number.
+5. Never commit secrets. They belong in `.env`, which Git ignores. See
+   [`SECURITY.md`](SECURITY.md).
+6. Ask before changing the database schema, queue, deployment or dependencies,
+   and before test runs that use Lumen quota.
+
+## Reference
+
+<details>
+<summary><b>Run the checks locally</b></summary>
+
+```sh
+pre-commit run --all-files
+DJANGO_SECRET_KEY=x DJANGO_ALLOWED_HOSTS=x POSTGRES_HOST=x POSTGRES_DB=x POSTGRES_USER=x POSTGRES_PASSWORD=x mypy
+PYTHONPATH=backend pytest -p no:django backend/tests
+docker compose -p scribear-check up --build --detach --wait backend
+docker compose -p scribear-check exec -T backend python manage.py makemigrations --check --dry-run
+docker compose -p scribear-check exec -T backend sh -c 'python -m venv --system-site-packages /tmp/test-venv && /tmp/test-venv/bin/pip install -q --no-cache-dir --no-deps -r /dev/stdin' < backend/requirements-dev.txt
+docker compose -p scribear-check exec -T backend /tmp/test-venv/bin/pytest --ds=scribear.settings -p no:cacheprovider api
+docker compose -p scribear-check exec -T backend python - < backend/tests/smoke/container_smoke.py
+docker compose -p scribear-check run --build --rm --no-deps -T -v "$PWD/backend/tests/smoke:/smoke-tests:ro" -e PYTHONPATH=/app caption-worker python /smoke-tests/worker_smoke.py
+docker compose -p scribear-check down --volumes
+```
+
+The worker smoke test stubs YouTube and Lumen, so it needs neither network
+access nor a key. It waits about 35 seconds for Procrastinate to notice the
+killed worker.
+
+Tests live in three places:
+
+- `backend/api/tests/`: Django tests for the pages, tasks, validators,
+  settings and migrations, one `test_<module>.py` per module, run by
+  pytest-django against PostgreSQL.
+- `backend/tests/`: captioning and download tests that run without Django or
+  Docker. Lumen answers through httpx2's `MockTransport`; yt-dlp is replaced
+  by a fake `YoutubeDL`.
+- `backend/tests/smoke/`: Docker scripts for the real image and worker. CI
+  runs each one explicitly.
+
+</details>
+
+<details>
+<summary><b>Settings</b></summary>
 
 Django reads its environment through `Environment` in
 `backend/scribear/environment.py`. A missing or malformed variable stops
@@ -115,7 +311,28 @@ by an environment variable:
 The prompt is not a variable. It asks for the `[T:<centiseconds>]` tags that
 `webvtt.py` parses, so changing it means changing the parser and its tests.
 
-### Working with jobs
+</details>
+
+<details>
+<summary><b>Secrets and HTTPS</b></summary>
+
+Compose refuses to start until `DJANGO_SECRET_KEY` and `POSTGRES_PASSWORD` are
+set. The values in `.env.example` are public and only for local development
+and CI. Before deploying, set unique secrets in that machine's `.env`, for
+example with `python3 -c "import secrets; print(secrets.token_urlsafe(50))"`.
+Changing `DJANGO_SECRET_KEY` resets every browser's recent-jobs list and
+breaks every job link already shared.
+Changing `POSTGRES_PASSWORD` after the database volume exists requires
+updating the password inside PostgreSQL too.
+
+Before an HTTPS deployment, the proxy needs to send `X-Forwarded-Proto`, and
+Django needs `SECURE_PROXY_SSL_HEADER` and `CSRF_TRUSTED_ORIGINS`. Without
+them Django refuses every submission as a CSRF failure.
+
+</details>
+
+<details>
+<summary><b>Inspect and retry jobs</b></summary>
 
 Procrastinate's command line runs inside the backend container:
 
@@ -128,57 +345,10 @@ Workers delete a Procrastinate job once it succeeds; failed ones stay in the
 `procrastinate_jobs` table with their attempts for inspection. Each failure's
 traceback is in the worker's log (`docker compose logs caption-worker`).
 
-## Checks
+</details>
 
-CI runs on pull requests and pushes to `main`:
-
-| Check | What it verifies |
-| --- | --- |
-| Lint | pre-commit (Ruff, file checks, gitleaks), requirement pins, workflow syntax, git-history secrets, Compose configuration |
-| Django + PostgreSQL | System check, migration drift, the jobs and page tests with branch coverage, and the site through Nginx |
-| Captioning, types and worker | mypy, captioning unit tests with branch coverage, FFmpeg and Deno in the image, and a real worker captioning a job and recovering one whose worker was killed |
-| smoke | All three passed |
-
-A repository ruleset protects `main`: changes land by squash-merged pull
-request after `smoke` passes, Actions are pinned to full commit SHAs, and force
-pushes are blocked.
-
-Run them locally from the repo root:
-
-```sh
-pre-commit run --all-files
-DJANGO_SECRET_KEY=x DJANGO_ALLOWED_HOSTS=x POSTGRES_HOST=x POSTGRES_DB=x POSTGRES_USER=x POSTGRES_PASSWORD=x mypy
-PYTHONPATH=backend pytest -p no:django backend/tests
-docker compose -p scribear-check up --build --detach --wait backend
-docker compose -p scribear-check exec -T backend python manage.py makemigrations --check --dry-run
-docker compose -p scribear-check exec -T backend sh -c 'python -m venv --system-site-packages /tmp/test-venv && /tmp/test-venv/bin/pip install -q --no-cache-dir --no-deps -r /dev/stdin' < backend/requirements-dev.txt
-docker compose -p scribear-check exec -T backend /tmp/test-venv/bin/pytest --ds=scribear.settings -p no:cacheprovider api
-docker compose -p scribear-check exec -T backend python - < backend/tests/smoke/container_smoke.py
-docker compose -p scribear-check run --build --rm --no-deps -T -v "$PWD/backend/tests/smoke:/smoke-tests:ro" -e PYTHONPATH=/app caption-worker python /smoke-tests/worker_smoke.py
-docker compose -p scribear-check down --volumes
-```
-
-The worker smoke test stubs YouTube and Lumen, so it needs neither network
-access nor a key. It waits about 35 seconds for Procrastinate to notice the
-killed worker.
-
-Tests live in three places:
-
-- `backend/api/tests/`: Django tests for the pages, tasks, validators,
-  settings and migrations, one `test_<module>.py` per module, run by
-  pytest-django against PostgreSQL.
-- `backend/tests/`: captioning and download tests that run without Django or
-  Docker. Lumen answers through httpx2's `MockTransport`; yt-dlp is replaced
-  by a fake `YoutubeDL`.
-- `backend/tests/smoke/`: Docker scripts for the real image and worker. CI
-  runs each one explicitly.
-
-The run summary lists branch coverage (covered branches out of all branches)
-for the Django suite and the captioning tests. CI fails if either drops below
-its minimum in `.github/workflows/ci.yml`, checked by
-`.github/scripts/check_branch_coverage.py`.
-
-## Updating dependencies
+<details>
+<summary><b>Update dependencies</b></summary>
 
 The backend image installs the exact versions in `backend/requirements.txt`,
 compiled for the Python version in `backend/.python-version`. To refresh the
@@ -198,10 +368,4 @@ Pico CSS (`backend/api/static/api/pico.classless.min.css`, MIT) is a copy of
 the `@picocss/pico` package's file. To update it, copy the same file from a
 newer release.
 
-## Not done yet
-
-- **Media cleanup.** Downloads, cached Lumen chunks and VTT files stay in
-  `/data/jobs/` forever. Decide how long to keep them, delete them in a
-  Procrastinate periodic task, and show an "expired" state on the job page.
-- **Video titles.** Pages show the link. yt-dlp already fetches the title
-  while downloading; storing it needs a column.
+</details>
