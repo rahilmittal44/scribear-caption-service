@@ -168,7 +168,7 @@ Tests live in three places:
   settings and migrations, one `test_<module>.py` per module, run by
   pytest-django against PostgreSQL.
 - `backend/tests/`: captioning and download tests that run without Django or
-  Docker. Lumen answers through httpx's `MockTransport`; yt-dlp is replaced
+  Docker. Lumen answers through httpx2's `MockTransport`; yt-dlp is replaced
   by a fake `YoutubeDL`.
 - `backend/tests/smoke/`: Docker scripts for the real image and worker. CI
   runs each one explicitly.
