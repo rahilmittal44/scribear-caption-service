@@ -2,7 +2,7 @@ Django~=5.2.0
 gunicorn~=27.0
 psycopg[binary]~=3.3.10
 procrastinate[django]~=3.12
-openai~=2.0
+openai~=3.70
 pydantic-settings~=2.0
 yt-dlp
 # YouTube's player needs a JavaScript runtime: yt-dlp-ejs holds yt-dlp's
