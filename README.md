@@ -97,7 +97,7 @@ sit on a disk volume that the website and the worker share.
 **From link to captions**
 
 ```mermaid
-%%{init: {"sequence": {"mirrorActors": false, "width": 120, "actorMargin": 40}}}%%
+%%{init: {"sequence": {"mirrorActors": false, "width": 100, "actorMargin": 15, "diagramMarginY": 40}}}%%
 sequenceDiagram
     autonumber
     actor U as Browser
