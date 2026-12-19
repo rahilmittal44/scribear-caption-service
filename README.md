@@ -58,69 +58,87 @@ to delete them too.
 Captioning a lecture takes minutes, too long for a web request. So the website
 only records the job, and a separate worker does the slow part.
 
-```mermaid
-flowchart LR
-    user(["Browser"])
+**PostgreSQL is the source of truth.** It holds every job's status and the queue
+of waiting work. The website and the worker never talk to each other directly,
+so either can restart without losing a job.
 
-    subgraph compose["Docker Compose"]
-        web["<b>web</b><br/>Nginx"]
-        backend["<b>backend</b><br/>Django"]
-        db[("<b>db</b><br/>PostgreSQL:<br/>jobs + task queue")]
-        worker["<b>caption-worker</b><br/>Procrastinate"]
-        files[("Job files:<br/>audio + captions")]
+```mermaid
+flowchart TB
+    user(["Browser"])
+    site["<b>Website</b><br/>Nginx + Django"]
+
+    subgraph pg["<b>PostgreSQL</b>"]
+        jobs[("<b>Jobs</b><br/>every video<br/>and its status")]
+        queue[("<b>Task queue</b><br/>work waiting<br/>for a worker")]
     end
 
+    worker["<b>Worker</b><br/>Procrastinate"]
     youtube["YouTube"]
     lumen["Lumen<br/>speech-to-text"]
 
-    user <--> web <--> backend
-    backend -->|"save job + task"| db
-    db <-->|"next task, status"| worker
-    worker -->|"write"| files
-    files -->|"download"| backend
-    youtube -->|"audio"| worker
-    worker <-->|"audio / timed words"| lumen
+    user <-->|"link in, captions out"| site
+    site <-->|"save job, read status"| jobs
+    site -->|"add task"| queue
+    jobs <-->|"update status"| worker
+    queue -->|"take next task"| worker
+    worker <-->|"link in, audio out"| youtube
+    worker <-->|"audio in, words out"| lumen
+
+    classDef outside stroke-dasharray: 5 5
+    class user,youtube,lumen outside
+    classDef truth fill:#336791,stroke:#1f425f,color:#ffffff
+    class jobs,queue truth
 ```
+
+Docker Compose runs the website (`web` and `backend`), the database (`db`) and the
+worker (`caption-worker`). Dashed boxes are outside it. Audio and caption files
+sit on a disk volume that the website and the worker share.
 
 **From link to captions**
 
 ```mermaid
+%%{init: {"sequence": {"mirrorActors": false, "width": 120, "actorMargin": 40}}}%%
 sequenceDiagram
+    autonumber
     actor U as Browser
     participant D as Django
     participant P as PostgreSQL
     participant W as Worker
-    participant Y as YouTube
-    participant L as Lumen
 
     U->>D: Submit a link
-    D->>P: Save the job and queue its task
+    D->>P: Save job + task
     D-->>U: Open the job's page
     P->>W: Next task
-    W->>Y: Download the audio
-    loop Each chunk, up to 2 minutes
-        W->>L: Audio
-        L-->>W: Words with end times
+
+    create participant Y as YouTube
+    W->>Y: Request the audio
+    destroy Y
+    Y-->>W: Audio file
+    Note over W: Save the file to disk
+    Note over W: Cut it at pauses into<br/>chunks of up to 2 min
+
+    loop One chunk at a time
+        create participant L as Lumen
+        W->>L: Send the chunk's audio
+        L-->>W: Words + end times
     end
-    W->>P: Captions written, job completed
-    loop Every 5 seconds until finished
-        U->>D: Page refreshes itself
+    Note over W: Join all the words into<br/>one caption file
+    W->>P: Mark job completed
+
+    loop Meanwhile, every 5 s
+        U->>D: Is it done?
+        D->>P: Read job status
     end
-    U->>D: Download the captions
+    U->>D: Download captions
 ```
 
 **Job states**
 
 ```mermaid
-stateDiagram-v2
-    direction LR
-    [*] --> queued
-    queued --> processing
-    processing --> processing: retry
-    processing --> completed
-    processing --> failed
-    completed --> [*]
-    failed --> [*]
+flowchart TB
+    queued(["queued"]) --> processing(["processing"])
+    processing -->|"captions written"| completed(["completed"])
+    processing -->|"rejected, or out of retries"| failed(["failed"])
 ```
 
 - **Retries:** a failed download or Lumen request is retried twice, a minute
@@ -151,14 +169,11 @@ stateDiagram-v2
 ## How captioning works
 
 ```mermaid
-flowchart LR
-    audio["Audio"] --> split["FFmpeg finds pauses,<br/>audio is split there"]
-    split --> cached{"Chunk<br/>saved?"}
-    cached -->|"no"| ask["Send to<br/>Lumen"]
-    ask -->|"too big: halve it"| cached
-    ask -->|"save"| words["Timed<br/>words"]
-    cached -->|"yes"| words
-    words --> vtt["Rebuild the timeline,<br/>write WebVTT"]
+flowchart TB
+    audio["Downloaded audio"] --> split["Split at pauses<br/>(FFmpeg)"]
+    split --> ask["Send each chunk<br/>to Lumen"]
+    ask -->|"too big: halve it"| split
+    ask -->|"timed words"| vtt["Rebuild the timeline,<br/>write WebVTT"]
 ```
 
 Two limits of the model shaped this:
@@ -176,21 +191,19 @@ Two limits of the model shaped this:
 ## GitHub Actions
 
 [`ci.yml`](.github/workflows/ci.yml) runs on every pull request and every push to
-`main`.
+`main`. The first three checks run in parallel. Dependabot opens update pull
+requests monthly, and they go through the same checks.
 
 ```mermaid
-flowchart LR
+flowchart TB
     commit["Your commit"] --> pr["Pull request"]
-    bot["Dependabot,<br/>monthly"] --> pr
-
-    subgraph ci["CI, in parallel"]
-        lint["<b>Lint</b>"]
-        django["<b>Django + PostgreSQL</b>"]
-        caption["<b>Captioning, types<br/>and worker</b>"]
-    end
-
-    pr --> lint & django & caption
-    lint & django & caption --> smoke{"<b>smoke</b><br/>all passed?"}
+    bot["Dependabot"] --> pr
+    pr --> lint["<b>Lint</b>"]
+    pr --> django["<b>Django +<br/>PostgreSQL</b>"]
+    pr --> caption["<b>Captioning,<br/>types and worker</b>"]
+    lint --> smoke["<b>smoke</b><br/>all three passed"]
+    django --> smoke
+    caption --> smoke
     smoke -->|"squash merge"| main(["main"])
 ```
 
