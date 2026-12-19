@@ -3,8 +3,8 @@
 [![CI](https://github.com/rahilmittal44/scribear-caption-service/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/rahilmittal44/scribear-caption-service/actions/workflows/ci.yml)
 
 Paste a public YouTube link and get back a timed caption file (WebVTT). No
-account needed. Speech is transcribed by the Granite Speech model on
-[Lumen](https://lumen.ncsa.illinois.edu), hosted at NCSA.
+account needed. Speech is transcribed by speech-to-text models hosted on
+[Lumen](https://lumen.ncsa.illinois.edu) at NCSA.
 
 > **Status:** proof of concept, built by a student team for CS 497 at the
 > University of Illinois. It works end to end on a laptop and is not deployed.
@@ -18,6 +18,7 @@ account needed. Speech is transcribed by the Granite Speech model on
 [How captioning works](#how-captioning-works) ·
 [GitHub Actions](#github-actions) ·
 [Caveats](#caveats) ·
+[Future work](#future-work) ·
 [Contributing](#contributing) ·
 [Reference](#reference)
 
@@ -168,15 +169,18 @@ flowchart TB
 
 ## How captioning works
 
+The worker splits the audio into chunks, sends each one to the speech-to-text
+models hosted on Lumen, and joins the results into one caption file.
+
 ```mermaid
 flowchart TB
     audio["Downloaded audio"] --> split["Split at pauses<br/>(FFmpeg)"]
-    split --> ask["Send each chunk<br/>to Lumen"]
+    split --> ask["Speech-to-text<br/>models on Lumen"]
     ask -->|"too big: halve it"| split
     ask -->|"timed words"| vtt["Rebuild the timeline,<br/>write WebVTT"]
 ```
 
-Two limits of the model shaped this:
+Two limits of the speech-to-text model shaped this:
 
 - **A full lecture is too large for one request,** so audio is split into chunks
   of up to 2 minutes, at a pause when there is one.
@@ -237,6 +241,14 @@ flowchart TB
 - **Files are never deleted.** Audio and captions stay on disk until you remove
   them.
 - **No video titles.** Pages show the link instead.
+
+## Future work
+
+- **Caption chunks in parallel.** Chunks go to Lumen one at a time today. Sending
+  several at once would finish long lectures faster and help the service scale.
+- **Rotate IP addresses for downloads.** YouTube can limit or block an address
+  that downloads a lot. Spreading downloads across several would keep one block
+  from stopping the service.
 
 ## Contributing
 
