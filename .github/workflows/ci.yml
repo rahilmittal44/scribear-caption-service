@@ -48,14 +48,16 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/uv-venv"
           "$RUNNER_TEMP/uv-venv/bin/pip" install "uv==$UV_VERSION"
           # Recompile each .in file, keeping the committed pins, and fail if
-          # anything is missing or stale.
+          # anything is missing or stale. Spaces don't count: Dependabot writes
+          # psycopg[binary,pool] where uv writes psycopg[binary, pool].
+          pins() { grep -v '^#' "$1" | tr -d ' '; }
           for name in requirements requirements-dev; do
             expected="$RUNNER_TEMP/$name.txt"
             cp "backend/$name.txt" "$expected"
             "$RUNNER_TEMP/uv-venv/bin/uv" pip compile "backend/$name.in" \
               --python-version "$(cat backend/.python-version)" --python-platform linux \
               --no-header --no-annotate --no-strip-extras --quiet -o "$expected"
-            if ! diff -u <(grep -v '^#' "backend/$name.txt") <(grep -v '^#' "$expected"); then
+            if ! diff -u <(pins "backend/$name.txt") <(pins "$expected"); then
               echo "::error file=backend/$name.txt::Pins don't match $name.in. Run the compile commands in the README and commit the result."
               exit 1
             fi
