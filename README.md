@@ -82,7 +82,7 @@ flowchart TB
     jobs <-->|"update status"| worker
     queue -->|"take next task"| worker
     worker <-->|"link in, audio out"| youtube
-    worker <-->|"audio in, words out"| lumen
+    worker <-->|"audio in, captions out"| lumen
 
     classDef outside stroke-dasharray: 5 5
     class user,youtube,lumen outside
